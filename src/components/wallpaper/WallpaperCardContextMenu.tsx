@@ -40,6 +40,7 @@ interface ContextMenuState {
     options: {
       activeId: number;
       isCollectionView: boolean;
+      isWatchedCollection: boolean;
       onDelete: (id: number) => void;
       onAddToCollection: (wallpaperId: number, collectionId: number) => void;
     },
@@ -66,6 +67,7 @@ interface MenuOpenPayload {
   position: { x: number; y: number };
   activeId: number;
   isCollectionView: boolean;
+  isWatchedCollection: boolean;
   onDelete: (id: number) => void;
   onAddToCollection: (wallpaperId: number, collectionId: number) => void;
 }
@@ -109,6 +111,7 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
       options: {
         activeId: number;
         isCollectionView: boolean;
+        isWatchedCollection: boolean;
         onDelete: (id: number) => void;
         onAddToCollection: (wallpaperId: number, collectionId: number) => void;
       },
@@ -120,6 +123,7 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
         position: { x: event.clientX, y: event.clientY },
         activeId: options.activeId,
         isCollectionView: options.isCollectionView,
+        isWatchedCollection: options.isWatchedCollection,
         onDelete: options.onDelete,
         onAddToCollection: options.onAddToCollection,
       });
@@ -382,7 +386,7 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
             </button>
 
             {/* 添加到收藏夹（仅全部壁纸视图） */}
-            {!payload.isCollectionView && (
+            {(!payload.isCollectionView || payload.isWatchedCollection) && (
               <button
                 type="button"
                 className={cn(
@@ -426,7 +430,12 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
                 closeMenu();
               }}
             >
-              {payload.isCollectionView ? (
+              {payload.isWatchedCollection ? (
+                <>
+                  <Trash2 className="size-4 text-destructive" />
+                  {t("watched.moveToTrash")}
+                </>
+              ) : payload.isCollectionView ? (
                 <>
                   <Unlink className="size-4 text-muted-foreground" />
                   {t("main.removeFromCollection")}

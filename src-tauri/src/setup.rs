@@ -5,8 +5,10 @@ use tauri::Manager;
 use tokio::sync::Mutex;
 
 use crate::context::AppContext;
+use crate::entities::watched_folder;
 use crate::platform::{global_shortcut, tray::register_tray};
 use crate::tasks::registry::TaskRegistry;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 pub const AUTOSTART_ARG: &str = "--autostart";
 
@@ -36,7 +38,41 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     spawn_trash_purge(app);
     start_monitor_hotplug(app);
     spawn_manager_init(app);
+    start_watched_folders(app);
     Ok(())
+}
+
+/// 启动编排：重放 asset scope（进程内存态，重启即丢）+ 起后台轮询任务。
+fn start_watched_folders(app: &mut tauri::App) {
+    let ctx = app.state::<Arc<AppContext>>().inner().clone();
+    let handle = app.handle().clone();
+    if let Err(e) = tauri::async_runtime::block_on(
+        crate::services::watched_folder_service::restore_asset_scopes(&handle, &ctx.db),
+    ) {
+        warn!("[Watched] 启动重放 asset scope 失败: {e:#}");
+    }
+
+    // 每个 enabled=1 的目录各自一个 task，key = watched_scan:{folder_id}；
+    // TaskRegistry 同 key 幂等，启动时注册表为空无需额外判断。
+    let registry = app.state::<Arc<Mutex<TaskRegistry>>>().inner().clone();
+    tauri::async_runtime::block_on(async {
+        let folders = watched_folder::Entity::find()
+            .filter(watched_folder::Column::Enabled.eq(1))
+            .filter(watched_folder::Column::Valid.eq(1))
+            .all(&ctx.db)
+            .await
+            .unwrap_or_default();
+        let mut reg = registry.lock().await;
+        for folder in folders {
+            reg.spawn(
+                crate::tasks::watched_folder::watched_scan_key(folder.id),
+                crate::tasks::watched_folder::WatchedFolderTask {
+                    folder_id: folder.id,
+                    interval_ms: folder.scan_interval_ms as i64,
+                },
+            );
+        }
+    });
 }
 
 /// `tauri dev` 是 debug 构建，日志走控制台，默认 info，可用 `RUST_LOG` 覆盖。

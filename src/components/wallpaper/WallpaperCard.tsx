@@ -19,6 +19,7 @@ export interface WallpaperCardProps {
   manageMode: boolean;
   selected: boolean;
   isCollectionView: boolean;
+  isWatchedCollection: boolean;
   isDragging?: boolean;
   sortable?: boolean;
   onClick: (wp: Wallpaper, index: number, e: React.MouseEvent) => void;
@@ -36,6 +37,7 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
   manageMode,
   selected,
   isCollectionView,
+  isWatchedCollection,
   isDragging = false,
   sortable = false,
   onClick,
@@ -81,11 +83,20 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
       openContextMenu(wallpaper, e, {
         activeId,
         isCollectionView,
+        isWatchedCollection,
         onDelete,
         onAddToCollection,
       });
     },
-    [wallpaper, activeId, isCollectionView, onDelete, onAddToCollection, openContextMenu],
+    [
+      wallpaper,
+      activeId,
+      isCollectionView,
+      isWatchedCollection,
+      onDelete,
+      onAddToCollection,
+      openContextMenu,
+    ],
   );
 
   // 左上角叠加层：选中指示器

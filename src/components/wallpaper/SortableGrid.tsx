@@ -11,6 +11,7 @@ interface SortableGridProps {
   manageMode: boolean;
   selectedIds: Set<number>;
   isCollectionView: boolean;
+  isWatchedCollection: boolean;
   onDragEnd: (event: DragEndEvent) => void;
   onClick: (wp: Wallpaper, index: number, e: React.MouseEvent) => void;
   onDelete: (id: number) => void;
@@ -28,6 +29,7 @@ const SortableGrid: React.FC<SortableGridProps> = ({
   manageMode,
   selectedIds,
   isCollectionView,
+  isWatchedCollection,
   onDragEnd,
   onClick,
   onDelete,
@@ -52,6 +54,7 @@ const SortableGrid: React.FC<SortableGridProps> = ({
               manageMode={manageMode}
               selected={selectedIds.has(wp.id)}
               isCollectionView={isCollectionView}
+              isWatchedCollection={isWatchedCollection}
               onClick={onClick}
               onDelete={onDelete}
               onAddToCollection={onAddToCollection}

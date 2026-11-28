@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { FolderPlus, RefreshCw, Trash2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
+import {
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { toast } from "@/components/ui/toast";
+import { cn } from "@/lib/utils";
+import {
+  addWatchedFolder,
+  listWatchedFolders,
+  removeWatchedFolder,
+  setWatchedEnabled,
+  setWatchedInterval,
+  syncWatchedFolder,
+  WATCHED_PATH_INVALID,
+} from "@/api/watchedFolder";
+import type { AddWatchedFolderResult, WatchedFolderView } from "@/api/config";
+
+interface WatchedFoldersDialogProps {
+  /** 新增成功后关闭本弹窗，由外层打开独立的名称确认弹窗 */
+  onAdded: (result: AddWatchedFolderResult) => void;
+  onClose: () => void;
+  /** 首次入库期间开启全局遮罩 */
+  setImporting: (value: boolean) => void;
+}
+
+const INTERVAL_OPTIONS = [
+  { label: "1m", ms: 60_000 },
+  { label: "3m", ms: 180_000 },
+  { label: "5m", ms: 300_000 },
+  { label: "10m", ms: 600_000 },
+  { label: "30m", ms: 1_800_000 },
+  { label: "1h", ms: 3_600_000 },
+] as const;
+
+const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
+  onAdded,
+  onClose,
+  setImporting,
+}) => {
+  const { t } = useTranslation();
+  const [folders, setFolders] = useState<WatchedFolderView[]>([]);
+  const [busy, setBusy] = useState(false);
+  const noticeItems = t("watched.noticeItems", { returnObjects: true }) as string[];
+
+  const refresh = useCallback(async () => {
+    try {
+      setFolders(await listWatchedFolders());
+    } catch (e) {
+      console.error("[Watched] list failed", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleAdd = useCallback(async () => {
+    const selected = await openDialog({ directory: true, multiple: false });
+    if (typeof selected !== "string") return;
+    setBusy(true);
+    setImporting(true);
+    try {
+      const result = await addWatchedFolder(selected);
+      // 先关弹窗，再让外层弹独立的名称确认弹窗：
+      // 两个 Dialog 不在同一层级，避免遮罩叠加导致点击穿透。
+      onClose();
+      onAdded(result);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setImporting(false);
+      setBusy(false);
+    }
+  }, [onAdded, onClose, setImporting]);
+
+  const handleRescan = useCallback(
+    async (folder: WatchedFolderView) => {
+      if (folder.collection_id === null) return;
+      setBusy(true);
+      try {
+        const report = await syncWatchedFolder(folder.collection_id);
+        toast.success(t("watched.rescanDone", { count: report.added }));
+        await refresh();
+      } catch (e) {
+        const message = String(e);
+        toast.error(message.includes(WATCHED_PATH_INVALID) ? t("watched.pathInvalid") : message);
+        await refresh();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh, t],
+  );
+
+  const handleRemove = useCallback(
+    async (folder: WatchedFolderView) => {
+      setBusy(true);
+      try {
+        await removeWatchedFolder(folder.id);
+        await refresh();
+      } catch (e) {
+        toast.error(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
+  const handleToggle = useCallback(
+    async (folder: WatchedFolderView, enabled: boolean) => {
+      setBusy(true);
+      try {
+        await setWatchedEnabled({ id: folder.id, enabled });
+        await refresh();
+      } catch (e) {
+        toast.error(String(e));
+        await refresh();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
+  const handleInterval = useCallback(
+    async (folder: WatchedFolderView, ms: number) => {
+      setBusy(true);
+      try {
+        await setWatchedInterval({ id: folder.id, intervalMs: ms });
+        await refresh();
+      } catch (e) {
+        toast.error(String(e));
+        await refresh();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+
+  return (
+    <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-2xl">
+      <DialogHeader>
+        <DialogTitle>{t("watched.title")}</DialogTitle>
+        <DialogDescription asChild>
+          <ul className="list-disc space-y-1 pl-4 text-left text-sm text-muted-foreground">
+            {noticeItems.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </DialogDescription>
+      </DialogHeader>
+
+      {/* 固定最大高度并开启滚动，目录再多也不会把弹窗撑出屏幕 */}
+      <div className="min-h-[80px] max-h-[360px] flex-1 space-y-2 overflow-y-auto pr-1">
+        {folders.length === 0 && (
+          <p className="py-6 text-center text-sm text-muted-foreground">{t("watched.empty")}</p>
+        )}
+        {folders.map((folder) => (
+          <div key={folder.id} className="rounded-md border border-border/60 p-2.5 text-sm">
+            <div className="flex items-center gap-2">
+              <span
+                className={cn(
+                  "shrink-0 rounded px-1.5 py-0.5 text-xs",
+                  folder.valid === 1
+                    ? "bg-primary/10 text-primary"
+                    : "bg-destructive/10 text-destructive",
+                )}
+              >
+                {folder.valid === 1 ? t("watched.valid") : t("watched.invalid")}
+              </span>
+              <span className="min-w-0 flex-1 truncate" title={folder.path}>
+                {folder.path}
+              </span>
+              {folder.valid === 1 && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  disabled={busy}
+                  title={t("watched.rescan")}
+                  onClick={() => void handleRescan(folder)}
+                >
+                  <RefreshCw className="size-3.5" />
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                disabled={busy}
+                title={t("watched.remove")}
+                onClick={() => void handleRemove(folder)}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </div>
+            <div className="mt-2 flex items-center gap-3 border-t border-border/40 pt-2">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Switch
+                  checked={folder.enabled}
+                  disabled={busy || folder.valid === 0}
+                  onCheckedChange={(v) => void handleToggle(folder, v)}
+                  aria-label={t("watched.enable")}
+                />
+                {t("watched.enable")}
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span>{t("watched.interval")}</span>
+                <select
+                  value={folder.scan_interval_ms}
+                  disabled={busy || !folder.enabled}
+                  onChange={(e) => void handleInterval(folder, Number(e.target.value))}
+                  className="rounded border border-border bg-background px-1.5 py-0.5 text-xs"
+                  aria-label={t("watched.interval")}
+                >
+                  {INTERVAL_OPTIONS.map((opt) => (
+                    <option key={opt.ms} value={opt.ms}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {folder.valid === 0 && (
+              <p className="mt-1.5 text-xs text-destructive/80">{t("watched.invalidHint")}</p>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <Separator />
+
+      {/* 唯一功能入口：底部居中 */}
+      {/* DialogFooter 默认有 sm:justify-end，必须用同断点类覆盖才真正居中 */}
+      <DialogFooter className="justify-center sm:justify-center">
+        <Button disabled={busy} onClick={() => void handleAdd()}>
+          <FolderPlus className="size-4" />
+          {t("watched.add")}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+};
+
+export default WatchedFoldersDialog;

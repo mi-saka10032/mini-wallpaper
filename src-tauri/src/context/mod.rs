@@ -63,6 +63,9 @@ pub struct AppContext {
     /// 同步锁也让 `AppEffects::stop` 能在停止 timer 时顺手删条目，
     /// 避免显示器热插拔后 map 只增不删。
     pub play_queues: std::sync::Mutex<PlayQueueStore>,
+
+    /// 目录监听：正在同步的 folder_id 集合（per-folder 互斥，临界区零 await）。
+    pub watched_syncing: std::sync::Mutex<std::collections::HashSet<i32>>,
 }
 
 impl AppContext {
@@ -90,6 +93,7 @@ impl AppContext {
             db,
             backup_lock: Mutex::new(()),
             play_queues: std::sync::Mutex::new(PlayQueueStore::default()),
+            watched_syncing: std::sync::Mutex::new(std::collections::HashSet::new()),
         })
     }
 

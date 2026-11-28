@@ -62,11 +62,13 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
     [isCollectionView, collections, activeId],
   );
   const isSmartCollection = activeCollection?.kind === "smart";
+  const isWatchedCollection = activeCollection?.kind === "watched";
 
   // ===== 独立 hooks 组合 =====
   const manage = useManageMode({
     isCollectionView,
     collectionId,
+    isWatchedCollection,
     onManageModeChange,
   });
 
@@ -214,6 +216,7 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
         manageMode={manage.manageMode}
         selectedIds={manage.selectedIds}
         isCollectionView={isCollectionView}
+        isWatchedCollection={isWatchedCollection}
         onDragEnd={sort.handleDragEnd}
         onClick={handleCardClick}
         onDelete={handleSingleDelete}
@@ -238,6 +241,7 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           manageMode={manage.manageMode}
           selected={manage.selectedIds.has(wp.id)}
           isCollectionView={isCollectionView}
+          isWatchedCollection={isWatchedCollection}
           onClick={handleCardClick}
           onDelete={handleSingleDelete}
           onAddToCollection={manage.handleAddToCollection}
@@ -283,12 +287,14 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
             <NormalToolbar
               isCollectionView={isCollectionView}
               isSmartCollection={isSmartCollection}
+              isWatchedCollection={isWatchedCollection}
               isEmpty={isEmpty}
               searchExpanded={search.searchExpanded}
               normalKeyword={search.normalKeyword}
               collectionId={collectionId}
               collectionWallpapers={wallpapers}
               onRefresh={() => useWallpaperStore.getState().fetchWallpapers()}
+              onSync={() => void useWallpaperStore.getState().refreshView()}
               onSearchExpand={() => search.setSearchExpanded(true)}
               onSearchCollapse={() => search.setSearchExpanded(false)}
               onNormalKeywordChange={search.setNormalKeyword}
@@ -374,7 +380,11 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
                     : "bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 }
               >
-                {isCollectionView ? t("main.remove") : t("main.delete")}
+                {isWatchedCollection
+                  ? t("watched.moveToTrash")
+                  : isCollectionView
+                    ? t("main.remove")
+                    : t("main.delete")}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

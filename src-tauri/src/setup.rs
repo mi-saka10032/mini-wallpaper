@@ -177,15 +177,16 @@ fn spawn_manager_init(app: &tauri::App) {
 
 /// 启动显示器热插拔监听（M20）。
 ///
-/// WndProc 回调只向 unbounded channel 投信；异步侧做 300ms debounce 后调用
-/// `sync_monitors_from_system()` 完成 DB → slot → reconcile 闭环。
+/// WndProc 回调只向 bounded(1) channel 投信（重复信号源头合并）；
+/// 异步侧做 300ms debounce + 1s 上限后调用 `sync_monitors_from_system()`，
+/// 完成 DB → slot → reconcile 闭环。
 /// 非 Windows 平台无 Win32 消息源，直接返回。
 #[cfg(target_os = "windows")]
 fn start_monitor_hotplug(app: &tauri::App) {
     use std::time::Duration;
 
     let app_handle = app.handle().clone();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
     if !crate::platform::windows::monitor_hotplug::start(&app_handle, tx) {
         return;
     }
@@ -201,16 +202,27 @@ fn start_monitor_hotplug(app: &tauri::App) {
     }
 
     tauri::async_runtime::spawn(async move {
-        // 首条消息立即消费；后续 300ms 内的连发合并为一次。
+        use tokio::time::Instant;
+
+        const DEBOUNCE: Duration = Duration::from_millis(300);
+        // 纯 trailing debounce 在持续抖动下会无限推迟同步；设上限保证必达。
+        const MAX_WAIT: Duration = Duration::from_secs(1);
+
+        let app_ctx = app_handle.state::<Arc<AppContext>>();
         while rx.recv().await.is_some() {
+            let started = Instant::now();
             loop {
-                match tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+                let elapsed = started.elapsed();
+                if elapsed >= MAX_WAIT {
+                    break;
+                }
+                let wait = DEBOUNCE.min(MAX_WAIT - elapsed);
+                match tokio::time::timeout(wait, rx.recv()).await {
                     Ok(Some(_)) => continue, // 合并连发
-                    Ok(None) => return,      // channel 关闭
-                    Err(_) => break,         // 静默期到，执行同步
+                    Ok(None) => return,      // channel 关闭（应用退出）
+                    Err(_) => break,         // 静默期到或达到上限，执行同步
                 }
             }
-            let app_ctx = app_handle.state::<Arc<AppContext>>();
             let mut manager = app_ctx.unified_manager.lock().await;
             if let Err(e) = manager.sync_monitors_from_system().await {
                 log::warn!("[MonitorHotplug] 显示器同步失败: {:#}", e);

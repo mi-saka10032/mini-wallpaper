@@ -122,7 +122,7 @@ const App: React.FC = () => {
   // 视频封面异步生成完成：只提示用户，不强制刷新视图
   useEffect(() => {
     const unlisten = listen(EVENTS.VIDEO_THUMBNAIL_READY, () => {
-      toast.info(t("main.videoThumbnailReady"));
+      toast.success(t("main.videoThumbnailReady"));
     });
     return () => {
       void unlisten.then((fn) => fn());

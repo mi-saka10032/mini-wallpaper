@@ -65,8 +65,8 @@ pub async fn import_wallpapers(
     let models =
         wallpaper_service::import_batch(&app_ctx.db, req.paths, &wallpapers_dir, &thumbnails_dir)
             .await?;
-    // 抽帧异步调度：不阻塞导入结果返回；失败项保持 thumb_path 为空。
-    video_thumbnail_use_case::schedule_video_thumbnails(
+    // 前台导入：等待抽帧完成后再返回，封面对用户立即可见。
+    video_thumbnail_use_case::await_video_thumbnails(
         app_ctx,
         models
             .iter()
@@ -76,7 +76,8 @@ pub async fn import_wallpapers(
                 file_path: m.file_path.clone(),
             })
             .collect(),
-    );
+    )
+    .await;
     Ok(models)
 }
 

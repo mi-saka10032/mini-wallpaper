@@ -4,6 +4,7 @@ import { FolderPlus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import PopConfirm from "@/components/ui/pop-confirm";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -209,15 +210,20 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
                   <RefreshCw className="size-3.5" />
                 </Button>
               )}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={busy}
-                title={t("watched.remove")}
-                onClick={() => void handleRemove(folder)}
+              <PopConfirm
+                title={t("watched.removeConfirmTitle")}
+                description={folder.name}
+                confirmText={t("watched.remove")}
+                cancelText={t("sidebar.cancel")}
+                confirmVariant="destructive"
+                align="end"
+                side="bottom"
+                onConfirm={() => void handleRemove(folder)}
               >
-                <Trash2 className="size-3.5" />
-              </Button>
+                <Button variant="ghost" size="icon-xs" disabled={busy} title={t("watched.remove")}>
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </PopConfirm>
             </div>
             <div className="mt-2 flex items-center gap-3 border-t border-border/40 pt-2">
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground">

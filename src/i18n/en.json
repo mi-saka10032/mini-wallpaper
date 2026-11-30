@@ -453,7 +453,9 @@
     "interval": "Interval",
     "importDone": "Imported {{images}} images and {{videos}} videos in {{seconds}}s",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{; # more failed}}",
-    "moveToTrash": "Move to App Trash"
+    "moveToTrash": "Move to App Trash",
+    "removeConfirmTitle": "Remove this watched folder?",
+    "removeNotFound": "Watched folder not found"
   },
   "tagCollection": {
     "section": "Tag Collections",

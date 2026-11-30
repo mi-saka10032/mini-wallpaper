@@ -35,6 +35,7 @@ pub mod scene;
 pub mod settings;
 pub mod trash;
 pub mod trash_maintenance;
+pub mod video_thumbnail;
 pub mod wallpaper;
 pub mod watched_folder;
 

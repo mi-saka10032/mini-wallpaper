@@ -87,7 +87,8 @@
     "importSummarySeparator": ", ",
     "importFailed": "Import failed: {{reason}}",
     "importNothing": "No importable files",
-    "tagNoSort": "Tag collection: no sorting or editing"
+    "tagNoSort": "Tag collection: no sorting or editing",
+    "videoThumbnailReady": "Video thumbnails ready. Refresh to view."
   },
   "monitor": {
     "title": "Monitor Settings",

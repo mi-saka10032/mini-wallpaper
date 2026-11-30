@@ -5,6 +5,8 @@ export const EVENTS = {
   WALLPAPER_CHANGED: "wallpaper-changed",
   /** 主窗口缩略图更新事件（由 timer_manager 轮播切换时发送给 app_handle） */
   THUMBNAIL_CHANGED: "thumbnail-changed",
+  /** 视频缩略图生成完成（前端只提示，不自动刷新） */
+  VIDEO_THUMBNAIL_READY: "video-thumbnail-ready",
   BACKUP_PROGRESS: "backup-progress",
   FULLSCREEN_CHANGED: "fullscreen-changed",
   /** extend 模式视频同步：master 窗口广播 currentTime，slave 窗口对齐 */
@@ -109,6 +111,7 @@ export interface RendererErrorPayload {
 export interface EventMap {
   [EVENTS.WALLPAPER_CHANGED]: WallpaperChangedPayload;
   [EVENTS.THUMBNAIL_CHANGED]: ThumbnailChangedPayload;
+  [EVENTS.VIDEO_THUMBNAIL_READY]: { ids: number[] };
   [EVENTS.BACKUP_PROGRESS]: BackupProgressPayload;
   [EVENTS.FULLSCREEN_CHANGED]: FullscreenChangedPayload;
   [EVENTS.VIDEO_SYNC]: VideoSyncPayload;

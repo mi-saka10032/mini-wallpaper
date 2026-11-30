@@ -177,19 +177,8 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
   const dropEnabled =
     activeId === LIBRARY_VIEW_ID && !manage.manageMode && !sort.sortMode && !search.loading;
 
-  // 两条拖拽通道共用同一套反馈（批量导入时 success 里的数量是唯一的进度参照）
+  // 原生拖放反馈（批量导入时 success 里的数量是唯一的进度参照）
   const { notify: notifyImport, notifyError } = useImportFeedback();
-
-  const handleDropImport = useCallback(
-    async (files: File[]) => {
-      try {
-        notifyImport(await useWallpaperStore.getState().importByFiles(files));
-      } catch (e) {
-        notifyError(e);
-      }
-    },
-    [notifyImport, notifyError],
-  );
 
   // Tauri 原生拖放：拿到路径，走与「点击导入」相同的后端链路
   const handleDropImportPaths = useCallback(
@@ -205,7 +194,6 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
 
   const { isDragOver, dragHandlers } = useDropImport({
     enabled: dropEnabled,
-    onImport: handleDropImport,
     onImportPaths: handleDropImportPaths,
   });
 

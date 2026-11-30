@@ -1,19 +1,16 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
-import { COMMANDS, type Wallpaper } from "@/api/config";
+import type { Wallpaper } from "@/api/config";
 import i18n from "@/i18n";
 import { getCollectionWallpapers } from "@/api/collection";
 import {
   getAll as fetchAllWallpapers,
   importFiles as importWallpaperFiles,
-  importWallpaperBytes,
   deleteBatch as deleteWallpaperBatch,
   getSupportedExtensions as fetchSupportedExtensions,
   getById as fetchWallpaperById,
-  saveVideoThumbnail,
 } from "@/api/wallpaper";
-import { batchExtractVideoThumbnails } from "@/lib/videoThumbnail";
-import { publishCommandSignals, publish, Signal } from "@/stores/pubsubStore";
+import { publish, Signal } from "@/stores/pubsubStore";
 import { useCollectionStore } from "@/stores/collectionStore";
 import { setActiveView, syncWatchedFolder, WATCHED_PATH_INVALID } from "@/api/watchedFolder";
 import { toast } from "@/components/ui/toast";
@@ -63,18 +60,8 @@ interface WallpaperState {
 
   /** 通过系统文件选择器导入（失败时上抛，由调用方提示） */
   importWallpapers: () => Promise<ImportResult>;
-  /**
-   * 按文件路径导入壁纸（Tauri 原生拖放场景）
-   *
-   * 与 importByFiles 的区别：后者依赖 WebView 读出文件字节，而 WebView2 在
-   * 生产构建（tauri:// 自定义协议）下会给出 size 正常但读不出内容的 File 对象。
-   * 原生拖放事件直接给路径，由后端自行读盘，与点击导入走同一条已验证的链路。
-   */
+  /** 按文件路径导入壁纸（Tauri 原生拖放，release 下可用） */
   importByPaths: (paths: string[]) => Promise<ImportResult>;
-  /**
-   * 通过 H5 拖拽传入的 File[] 导入壁纸（字节方式，不依赖文件路径）
-   */
-  importByFiles: (files: File[]) => Promise<ImportResult>;
   /** 移入回收站（可恢复） */
   deleteWallpapers: (ids: number[]) => Promise<void>;
 }
@@ -95,52 +82,6 @@ export interface ImportResult {
   rejectedBySize: number;
   /** 用户取消了文件选择（仅 importWallpapers 可能为 true） */
   cancelled: boolean;
-}
-
-/** 防止同一次会话里对同一个视频并发抽帧（判定是否要抽由调用方按 thumb_path 负责） */
-const videoThumbInFlight = new Set<number>();
-
-/**
- * 对传入的视频壁纸分批抽帧并持久化。
- *
- * `refreshByIds` 可选：导入链路传它做按 id 局部刷新；refresh 链路不传，
- * 因为 refresh 规则要求抽帧完成后**再整体 fetch 一遍**取带封面的列表。
- * 抽帧失败的视频不标记，下次 refresh 检测到 thumb_path 仍为空会自然重试。
- */
-export async function generateVideoThumbnails(
-  candidates: Array<
-    Pick<Wallpaper, "id" | "file_path"> & Partial<Pick<Wallpaper, "type" | "thumb_path">>
-  >,
-  refreshByIds?: (ids: number[]) => Promise<void>,
-  // 首次入库已经确定是视频且无封面，跳过 Wallpaper 的 type/thumb_path 过滤
-  knownVideos = false,
-) {
-  const videoItems = candidates
-    .filter((w) => (knownVideos || w.type === "video") && !videoThumbInFlight.has(w.id))
-    .map((w) => ({ wallpaperId: w.id, filePath: w.file_path }));
-
-  if (videoItems.length === 0) return;
-  videoItems.forEach((v) => videoThumbInFlight.add(v.wallpaperId));
-
-  try {
-    await batchExtractVideoThumbnails(videoItems, async (batchResults) => {
-      const updatedIds: number[] = [];
-      for (const { wallpaperId, data } of batchResults) {
-        if (!data) continue;
-        try {
-          await saveVideoThumbnail(wallpaperId, data);
-          updatedIds.push(wallpaperId);
-        } catch (e) {
-          console.error(`[VideoThumbnail] save failed for #${wallpaperId}`, e);
-        }
-      }
-      if (refreshByIds && updatedIds.length > 0) {
-        await refreshByIds(updatedIds);
-      }
-    });
-  } finally {
-    videoItems.forEach((v) => videoThumbInFlight.delete(v.wallpaperId));
-  }
 }
 
 /**
@@ -167,43 +108,16 @@ async function fetchViewList(activeId: number): Promise<Wallpaper[]> {
 }
 
 /**
- * 视图数据拉取。
- *
- * 双 fetch 只适用于**监听夹**的两种 refresh：进夹切换、夹内「同步」按钮
- * （两者都走 refreshView → 本函数）。原因是后台监听写入的视频文件不带缩略图，
- * 只有进夹时才会判断一次并调用抽帧能力，必须抽完再 fetch 才能拿到带封面的列表。
- *
- * 本地库 / 普通夹 / 智能夹 / 「我喜欢」都只 fetch 一遍：
- * 本地库的导入链路本身就是「导入 → 抽帧 → refresh」，失败是例外，
- * 不需要为它每次刷新都加一次全量拉取。
- *
- * 监听夹双 fetch 规则：
- * ①先 fetch → ②筛「视频且 thumb_path 为空」→ ③有则 await 抽帧 → ④再 fetch。
- * 没有空封面时只 fetch 一遍。快速切夹由 viewRequestSeq 守卫，
- * 过期的两次 fetch 结果一起被丢弃。
+ * 视图数据拉取：监听夹进夹时先做一次 sync，再统一拉一次。
+ * 抽帧已完全移至后端，不再按 thumb_path 补漏或二次 fetch。
+ * 快速切夹由 viewRequestSeq 守卫丢弃过期响应。
  */
 async function fetchViewData(activeId: number): Promise<Wallpaper[] | null> {
   if (activeId < 0) return null;
-
   const isWatched =
     activeId > 0 &&
     useCollectionStore.getState().collections.find((c) => c.id === activeId)?.kind === "watched";
   if (isWatched) await syncWatchedFolder(activeId);
-
-  // ① 第一次 fetch（所有视图都要）
-  const first = await fetchViewList(activeId);
-
-  // 非监听夹：导入链路已负责抽帧，这里只拉一次
-  if (!isWatched) return first;
-
-  // ② 只看缩略图为空的视频；已有封面（含抽帧成功后）不会触发第二次 fetch
-  const missing = first.filter((w) => w.type === "video" && !w.thumb_path);
-  if (missing.length === 0) return first;
-
-  // ③ await 抽帧，不做按 id 局部刷新
-  await generateVideoThumbnails(missing);
-
-  // ④ 第二次 fetch，拿到带完整缩略图的列表
   return fetchViewList(activeId);
 }
 
@@ -353,11 +267,6 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       // 新壁纸是否命中当前智能夹由后端实时求值，视图与基础缓存
       // 统一由 invoke 的失效信号驱动 sync() 重取，这里不再自行刷新
 
-      // 异步分批生成视频缩略图（不阻塞 loading 状态）
-      generateVideoThumbnails(imported, get().refreshByIds).catch((e) =>
-        console.error("[VideoThumbnail] batch failed", e),
-      );
-
       // 选择器已按扩展名过滤，正常不会出现 skipped；保留字段以统一形状
       return { imported: imported.length, skipped: 0, rejectedBySize: 0, cancelled: false };
     } finally {
@@ -397,109 +306,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       set({ loading: true });
       const imported = await importWallpaperFiles(matched);
 
-      generateVideoThumbnails(imported, get().refreshByIds).catch((e) =>
-        console.error("[VideoThumbnail] batch failed", e),
-      );
-
       return { imported: imported.length, skipped, rejectedBySize: 0, cancelled: false };
-    } finally {
-      set({ loading: false });
-    }
-  },
-
-  /**
-   * 通过 H5 拖拽传入的 File[] 导入壁纸（字节方式，不依赖文件路径）
-   *
-   * 步骤：
-   * 1. 按支持的扩展名过滤
-   * 2. 体积守卫：单文件 > 200MB 或总量 > 500MB 直接拒绝（前端拒绝，不进 invoke）
-   * 3. 逐文件串行：File → ArrayBuffer → Uint8Array，raw body 直传后端 import_wallpaper_bytes
-   * 4. 复用现有 generateVideoThumbnails 异步分批生成视频缩略图
-   */
-  importByFiles: async (files: File[]) => {
-    const extensions = await get().fetchSupportedExtensions();
-    const extensionSet = new Set(extensions);
-
-    // 体积上限（字节）
-    const SINGLE_LIMIT = 200 * 1024 * 1024; // 单文件 200MB
-    const TOTAL_LIMIT = 500 * 1024 * 1024; // 总量 500MB
-
-    // 1) 扩展名过滤
-    const matched: File[] = [];
-    let skipped = 0;
-    for (const f of files) {
-      const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
-      if (extensionSet.has(ext)) {
-        matched.push(f);
-      } else {
-        skipped += 1;
-      }
-    }
-
-    if (matched.length === 0) {
-      return { imported: 0, skipped, rejectedBySize: 0, cancelled: false };
-    }
-
-    // 2) 体积守卫：单文件超限直接剔除；剩余总量再次校验
-    const sizeAccepted: File[] = [];
-    let rejectedBySize = 0;
-    let totalBytes = 0;
-    for (const f of matched) {
-      if (f.size > SINGLE_LIMIT) {
-        rejectedBySize += 1;
-        continue;
-      }
-      if (totalBytes + f.size > TOTAL_LIMIT) {
-        rejectedBySize += 1;
-        continue;
-      }
-      totalBytes += f.size;
-      sizeAccepted.push(f);
-    }
-
-    if (sizeAccepted.length === 0) {
-      return { imported: 0, skipped, rejectedBySize, cancelled: false };
-    }
-
-    try {
-      set({ loading: true });
-
-      // 3) 逐文件串行导入：File → ArrayBuffer → Uint8Array，raw body 直传
-      //    串行可将内存峰值控制在单个文件大小，且规避 SQLite 写锁竞争
-      const imported: Wallpaper[] = [];
-      const failures: string[] = [];
-      for (const f of sizeAccepted) {
-        try {
-          const buf = await f.arrayBuffer();
-          // WebView2 在生产构建（tauri:// 自定义协议）下，拖入的 File 可能
-          // size 正常但读不出字节。此时必须显式失败，不能把空数据发给后端。
-          if (buf.byteLength === 0) {
-            throw new Error(`读取到 0 字节（file.size=${f.size}）`);
-          }
-          const wp = await importWallpaperBytes(f.name, new Uint8Array(buf));
-          imported.push(wp);
-        } catch (e) {
-          console.error(`[DragImport] failed for ${f.name}`, e);
-          failures.push(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      }
-
-      // 全部失败时必须上抛：否则三个计数都是 0，上层不弹任何 toast，
-      // 用户只看到 loading 一闪而过，无法区分「成功」与「静默失败」
-      if (imported.length === 0 && failures.length > 0) {
-        throw new Error(failures.join("; "));
-      }
-
-      // raw body 直传绕过 invoke 封装，由调用方在整批完成后统一发布一次信号；
-      // 逐条发布会让 N 个文件触发 N 次 sync()（每次两次重取）。
-      publishCommandSignals(COMMANDS.IMPORT_WALLPAPER_BYTES);
-
-      // 4) 异步分批生成视频缩略图
-      generateVideoThumbnails(imported, get().refreshByIds).catch((e) =>
-        console.error("[VideoThumbnail] batch failed", e),
-      );
-
-      return { imported: imported.length, skipped, rejectedBySize, cancelled: false };
     } finally {
       set({ loading: false });
     }

@@ -14,7 +14,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import { generateVideoThumbnails } from "@/stores/wallpaperStore";
 import { cn } from "@/lib/utils";
 import {
   addWatchedFolder,
@@ -80,13 +79,6 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
     const started = performance.now();
     try {
       const result = await addWatchedFolder(selected);
-      // 首次入库立刻抽帧：用后端返回的 id + file_path 直接写回，
-      // loading 保持到抽帧并保存缩略图完成，才算真正「收录成功」。
-      await generateVideoThumbnails(
-        result.report.new_videos.map((v) => ({ id: v.id, file_path: v.file_path })),
-        undefined,
-        true, // knownVideos：后端已过滤为视频
-      );
       const elapsedMs = performance.now() - started;
       // 先关弹窗，再让外层弹独立的名称确认弹窗：
       // 两个 Dialog 不在同一层级，避免遮罩叠加导致点击穿透。

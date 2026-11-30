@@ -63,6 +63,9 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
   );
   const isSmartCollection = activeCollection?.kind === "smart";
   const isWatchedCollection = activeCollection?.kind === "watched";
+  const isTagCollection = activeCollection?.kind === "tag";
+  // 标签夹与智能夹一样按规则实时求值，不物化成员 → 屏蔽手动排序 / 添加壁纸
+  const isRuleDriven = isSmartCollection || isTagCollection;
 
   // ===== 独立 hooks 组合 =====
   const manage = useManageMode({
@@ -286,8 +289,10 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           ) : (
             <NormalToolbar
               isCollectionView={isCollectionView}
-              isSmartCollection={isSmartCollection}
+              isSmartCollection={isRuleDriven}
               isWatchedCollection={isWatchedCollection}
+              isTagCollection={isTagCollection}
+              collectionName={activeCollection?.name}
               isEmpty={isEmpty}
               searchExpanded={search.searchExpanded}
               normalKeyword={search.normalKeyword}
@@ -316,7 +321,19 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           )}
           {...dragHandlers}
         >
-          {isEmpty ? (
+          {(isSmartCollection || isTagCollection) &&
+          activeCollection?.rule_json &&
+          (() => {
+            try {
+              return (JSON.parse(activeCollection.rule_json).rules ?? []).length === 0;
+            } catch {
+              return false;
+            }
+          })() ? (
+            <div className="flex h-full items-center justify-center">
+              <p className="text-sm text-muted-foreground">{t("tagCollection.emptyRule")}</p>
+            </div>
+          ) : isEmpty ? (
             <div className="flex h-full items-center justify-center">
               <div className="flex flex-col items-center gap-3 text-foreground/40">
                 <ImagePlus className="size-12" strokeWidth={1} />

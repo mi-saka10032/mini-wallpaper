@@ -7,8 +7,14 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
-    /// 标签名（全表唯一，见 m008 的 unique index）
+    /// 标签名（全表唯一，见 m008 的 unique index）。
+    /// 新建后不可修改：它是 smart 规则「按 id 引用」之外的展示锚点，
+    /// 且与 tag 收藏夹名初始同源（见 m014）。
     pub name: String,
+    /// 绑定的标签收藏夹 id（0 = 未绑定，m014 引入）。
+    /// tag 与 tag collection 严格 1:1：非零值全表唯一（partial unique index），
+    /// 删除标签夹时据此 O(1) 反查 tag，无需解析 rule_json。
+    pub collection_id: i32,
     pub created_at: String,
 }
 

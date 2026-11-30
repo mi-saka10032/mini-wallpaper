@@ -191,43 +191,41 @@ pub async fn delete(db: &DatabaseConnection, id: i32) -> Result<()> {
 
 /// 重新排序收藏夹列表（事务保护）
 ///
-/// 内置收藏夹（is_builtin = 1）固定占据 sort_order = 0，不参与排序；
-/// 用户夹按传入顺序分配 1..n。请求必须恰好包含全部用户夹 id——既防止
-/// 漏传导致部分夹 id 停留在旧 order 产生重复，也防止传入内置夹 id 越权。
+/// 内置收藏夹（is_builtin = 1）固定占据 sort_order = 0，不参与排序。
+/// 三组用户夹（normal / watched / tag）各自从 1 起排，组间互不影响：
+/// 前端按 kind 分组渲染，组内只看相对顺序，绝对值重叠无害。
+/// 请求必须恰好包含某一组的全部 id，防止漏传产生重复 order。
 /// 与 reorder_wallpapers 一致做不动点 diff：order 未变的夹不写库。
-/// 监听夹排序空间的起点：manual+smart 占 1..999，watched 占 1000..，
-/// 两组各自连续、互不重叠，前端按 kind 分组渲染后天然不能跨组拖拽。
-pub const WATCHED_SORT_BASE: i32 = 1000;
+/// 规则驱动收藏夹：smart（规则可编辑）+ tag（规则固定为单 tag 条件）。
+/// 二者成员都不物化，所有读取路径必须委托规则引擎。
+fn is_rule_driven(kind: &str) -> bool {
+    kind == "smart" || kind == "tag"
+}
 
 pub async fn reorder_collections(db: &DatabaseConnection, collection_ids: Vec<i32>) -> Result<()> {
     let all = collection::Entity::find().all(db).await?;
     let (builtin, custom): (Vec<_>, Vec<_>) = all.into_iter().partition(|m| m.is_builtin == 1);
 
-    let normal_ids: std::collections::HashSet<i32> = custom
-        .iter()
-        .filter(|m| m.kind != "watched")
-        .map(|m| m.id)
-        .collect();
-    let watched_ids: std::collections::HashSet<i32> = custom
-        .iter()
-        .filter(|m| m.kind == "watched")
-        .map(|m| m.id)
-        .collect();
+    let ids_of = |kind_filter: &dyn Fn(&str) -> bool| -> std::collections::HashSet<i32> {
+        custom
+            .iter()
+            .filter(|m| kind_filter(&m.kind))
+            .map(|m| m.id)
+            .collect()
+    };
+    let normal_ids = ids_of(&|k| k != "watched" && k != "tag");
+    let watched_ids = ids_of(&|k| k == "watched");
+    let tag_ids = ids_of(&|k| k == "tag");
     let incoming: std::collections::HashSet<i32> = collection_ids.iter().copied().collect();
 
     // 完整性校验：传入集合必须恰好等于某一组的全部 id，且不重复。
-    // 两组各成独立排序空间，跨组混合直接拒绝（手风琴之间不可拖拽）。
-    let is_watched_group = incoming == watched_ids && collection_ids.len() == watched_ids.len();
-    let is_normal_group = incoming == normal_ids && collection_ids.len() == normal_ids.len();
-    if !is_watched_group && !is_normal_group {
+    // 三组各成独立排序空间，跨组混合直接拒绝。
+    let is_full_group = [&normal_ids, &watched_ids, &tag_ids]
+        .iter()
+        .any(|group| incoming == **group && collection_ids.len() == group.len());
+    if !is_full_group {
         anyhow::bail!("Collection order must contain exactly one full group, no duplicates");
     }
-    // 未参与本次排序的另一组保持原 sort_order 不动。
-    let base = if is_watched_group {
-        WATCHED_SORT_BASE
-    } else {
-        1
-    };
 
     let txn = db.begin().await?;
 
@@ -240,11 +238,11 @@ pub async fn reorder_collections(db: &DatabaseConnection, collection_ids: Vec<i3
         }
     }
 
-    // 不动点 diff：仅写 sort_order 实际变化的用户夹
+    // 不动点 diff：仅写 sort_order 实际变化的用户夹。三组统一从 1 开始。
     let current: std::collections::HashMap<i32, i32> =
         custom.iter().map(|m| (m.id, m.sort_order)).collect();
     for (index, cid) in collection_ids.iter().enumerate() {
-        let new_order = base + index as i32;
+        let new_order = 1 + index as i32;
         if current.get(cid) == Some(&new_order) {
             continue;
         }
@@ -272,7 +270,7 @@ pub async fn get_wallpapers(
         .one(db)
         .await?
     {
-        if model.kind == "smart" {
+        if is_rule_driven(&model.kind) {
             return crate::services::smart_collection_service::matched_wallpapers(db, &model).await;
         }
     }
@@ -453,7 +451,7 @@ pub async fn playable_wallpaper_ids(
         .one(db)
         .await?
     {
-        if model.kind == "smart" {
+        if is_rule_driven(&model.kind) {
             return crate::services::smart_collection_service::matched_ids(db, &model).await;
         }
     }
@@ -478,7 +476,7 @@ pub async fn count_wallpapers(db: &DatabaseConnection, collection_id: i32) -> Re
         .one(db)
         .await?
     {
-        if model.kind == "smart" {
+        if is_rule_driven(&model.kind) {
             return crate::services::smart_collection_service::count_matched(db, &model).await;
         }
     }
@@ -652,7 +650,7 @@ pub async fn next_wallpaper_id(
         .one(db)
         .await?
     {
-        if model.kind == "smart" {
+        if is_rule_driven(&model.kind) {
             return crate::services::smart_collection_service::next_matched_id(
                 db,
                 &model,
@@ -726,7 +724,7 @@ pub async fn prev_wallpaper_id(
         .one(db)
         .await?
     {
-        if model.kind == "smart" {
+        if is_rule_driven(&model.kind) {
             return crate::services::smart_collection_service::prev_matched_id(
                 db,
                 &model,
@@ -977,8 +975,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(wb.sort_order, super::WATCHED_SORT_BASE);
-        assert_eq!(wa.sort_order, super::WATCHED_SORT_BASE + 1);
+        // 三组共用从 1 起的排序空间；组间绝对值重叠无害（前端按 kind 分组）
+        assert_eq!(wb.sort_order, 1);
+        assert_eq!(wa.sort_order, 2);
 
         assert!(reorder_collections(&db, vec![normal_a.id, watched_a.id])
             .await

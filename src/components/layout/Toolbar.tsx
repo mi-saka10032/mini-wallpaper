@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { FolderSync, Monitor, Plus, Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { UI_EVENTS } from "@/constants/uiEvents";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -29,6 +30,13 @@ const Toolbar: React.FC<ToolbarProps> = ({ onActiveIdChange }) => {
 
   // 监听目录弹窗与名称确认弹窗互相独立：新增成功后先关前者，再开后者。
   const [watchedOpen, setWatchedOpen] = useState(false);
+
+  // Sidebar 监听夹组的 + 复用本组件持有的目录监听弹窗
+  useEffect(() => {
+    const open = () => setWatchedOpen(true);
+    window.addEventListener(UI_EVENTS.OPEN_WATCHED_DIALOG, open);
+    return () => window.removeEventListener(UI_EVENTS.OPEN_WATCHED_DIALOG, open);
+  }, []);
   const [nameOpen, setNameOpen] = useState(false);
   const [created, setCreated] = useState<{
     id: number;

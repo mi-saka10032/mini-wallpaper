@@ -86,7 +86,8 @@
     "importSkippedBySize": "{{count}} too large",
     "importSummarySeparator": ", ",
     "importFailed": "Import failed: {{reason}}",
-    "importNothing": "No importable files"
+    "importNothing": "No importable files",
+    "tagNoSort": "Tag collection: no sorting or editing"
   },
   "monitor": {
     "title": "Monitor Settings",
@@ -452,5 +453,13 @@
     "importDone": "Imported {{images}} images and {{videos}} videos in {{seconds}}s",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{; # more failed}}",
     "moveToTrash": "Move to App Trash"
+  },
+  "tagCollection": {
+    "section": "Tag Collections",
+    "createTitle": "New Tag Collection",
+    "createDesc": "Enter a tag name. A tag and its matching collection will be created.",
+    "namePlaceholder": "Tag name",
+    "duplicateName": "This tag already exists",
+    "emptyRule": "The tag referenced by this rule was deleted. Please reconfigure."
   }
 }

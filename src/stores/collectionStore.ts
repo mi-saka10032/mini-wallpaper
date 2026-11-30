@@ -8,6 +8,8 @@ import {
   reorderCollections as reorderCollectionsApi,
   createSmart as createSmartApi,
   updateSmart as updateSmartApi,
+  createTagCollection as createTagCollectionApi,
+  deleteTagCollection as deleteTagCollectionApi,
 } from "@/api/collection";
 
 export type { Collection } from "@/api/config";
@@ -20,6 +22,8 @@ interface CollectionState {
   deleteCollection: (id: number) => Promise<void>;
   reorderCollections: (ids: number[]) => Promise<void>;
   createSmartCollection: (name: string, ruleJson: string) => Promise<void>;
+  createTagCollection: (name: string) => Promise<void>;
+  deleteTagCollection: (id: number) => Promise<void>;
   updateSmartCollection: (id: number, ruleJson: string, name?: string | null) => Promise<void>;
 }
 
@@ -54,5 +58,13 @@ export const useCollectionStore = create<CollectionState>((set) => ({
 
   updateSmartCollection: async (id: number, ruleJson: string, name?: string | null) => {
     await updateSmartApi(id, ruleJson, name);
+  },
+
+  createTagCollection: async (name: string) => {
+    await createTagCollectionApi(name);
+  },
+
+  deleteTagCollection: async (id: number) => {
+    await deleteTagCollectionApi(id);
   },
 }));

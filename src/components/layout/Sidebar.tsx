@@ -1,15 +1,15 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import {
-  ChevronDown,
-  ChevronRight,
-  FolderOpen,
-  FolderSync,
-  Heart,
-  Plus,
-  Sparkles,
-  Star,
-  Trash2,
-} from "lucide-react";
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { FolderOpen, FolderSync, Heart, Plus, Sparkles, Star, Tags, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Separator } from "@/components/ui/separator";
@@ -40,11 +40,19 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { TRASH_VIEW_ID } from "@/constants/views";
+import { UI_EVENTS } from "@/constants/uiEvents";
+import {
+  groupDragId,
+  isGroupDragId,
+  useSectionOrder,
+  type SectionKind,
+} from "@/hooks/useSectionOrder";
 import { useCollectionStore, type Collection } from "@/stores/collectionStore";
 import { memo, type FC } from "react";
 
-const SortableCollectionList = lazy(() => import("./SortableCollectionList"));
+import CollectionSection from "./CollectionSection";
 const SmartCollectionDialog = lazy(() => import("@/components/wallpaper/SmartCollectionDialog"));
+const TagCollectionDialog = lazy(() => import("@/components/wallpaper/TagCollectionDialog"));
 
 interface SidebarProps {
   activeId: number;
@@ -78,34 +86,46 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
   const [watchedExpanded, setWatchedExpanded] = useState(
     () => localStorage.getItem("sidebar.watchedExpanded") !== "0",
   );
-  const toggleNormal = useCallback(() => {
-    setNormalExpanded((v) => {
-      localStorage.setItem("sidebar.normalExpanded", v ? "0" : "1");
-      return !v;
-    });
-  }, []);
-  const toggleWatched = useCallback(() => {
-    setWatchedExpanded((v) => {
-      localStorage.setItem("sidebar.watchedExpanded", v ? "0" : "1");
-      return !v;
-    });
-  }, []);
+  const [tagExpanded, setTagExpanded] = useState(
+    () => localStorage.getItem("sidebar.tagExpanded") !== "0",
+  );
+  const [tagDialogOpen, setTagDialogOpen] = useState(false);
 
-  // 三组各自独立：内置夹置顶、普通夹一组、监听夹一组。
-  // 两个 SortableCollectionList 各自持有 DndContext，天然禁止跨组拖拽。
-  const builtin = collections.find((c) => c.is_builtin === 1);
-  const normalCollections = collections.filter((c) => c.is_builtin !== 1 && c.kind !== "watched");
-  const watchedCollections = collections.filter((c) => c.kind === "watched");
-
-  const openCreateSmart = useCallback(() => {
-    setSmartEditing(null);
-    setSmartDialogOpen(true);
-  }, []);
-
-  const openEditSmart = useCallback((collection: Collection) => {
-    setSmartEditing(collection);
-    setSmartDialogOpen(true);
-  }, []);
+  // 组级排序：只存 localStorage；id 前缀 group: 与组内 collection id 隔离
+  const { order: sectionOrder, reorder: reorderSections } = useSectionOrder();
+  const sensors = useSensors(useSensor(PointerSensor));
+  const [activeSection, setActiveSection] = useState<SectionKind | null>(null);
+  const sectionMeta = useMemo(
+    () => ({
+      normal: { Icon: Star, label: t("sidebar.collections") },
+      watched: { Icon: FolderSync, label: t("watched.section") },
+      tag: { Icon: Tags, label: t("tagCollection.section") },
+    }),
+    [t],
+  );
+  const handleGroupDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      setActiveSection(null);
+      const { active, over } = event;
+      if (
+        !over ||
+        !isGroupDragId(active.id) ||
+        !isGroupDragId(active.id) ||
+        active.id === over.id
+      ) {
+        return;
+      }
+      const source = String(active.id).slice("group:".length) as SectionKind;
+      const target = String(over.id).slice("group:".length) as SectionKind;
+      const from = sectionOrder.indexOf(source);
+      const to = sectionOrder.indexOf(target);
+      if (from < 0 || to < 0) return;
+      const next = [...sectionOrder];
+      next.splice(to, 0, ...next.splice(from, 1));
+      reorderSections(next);
+    },
+    [sectionOrder, reorderSections],
+  );
 
   // 收藏夹列表由 App 的启动编排统一拉取；创建/删除/重命名后各自的 action
   // 仍会刷新，这里不再重复发起一次 getAll。
@@ -158,10 +178,142 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     if (activeId === deleteTarget.id) {
       onActiveIdChange(0);
     }
-    await deleteCollection(deleteTarget.id);
+    const deleteTagCollection = useCollectionStore.getState().deleteTagCollection;
+    if (deleteTarget.kind === "tag") {
+      await deleteTagCollection(deleteTarget.id);
+    } else {
+      await deleteCollection(deleteTarget.id);
+    }
     setDeleteTarget(null);
   }, [deleteTarget, activeId, onActiveIdChange, deleteCollection]);
 
+  const toggleNormal = useCallback(() => {
+    setNormalExpanded((v) => {
+      localStorage.setItem("sidebar.normalExpanded", v ? "0" : "1");
+      return !v;
+    });
+  }, []);
+  const toggleWatched = useCallback(() => {
+    setWatchedExpanded((v) => {
+      localStorage.setItem("sidebar.watchedExpanded", v ? "0" : "1");
+      return !v;
+    });
+  }, []);
+  const toggleTag = useCallback(() => {
+    setTagExpanded((v) => {
+      localStorage.setItem("sidebar.tagExpanded", v ? "0" : "1");
+      return !v;
+    });
+  }, []);
+
+  // 三组各自独立：内置夹置顶、普通夹一组、监听夹一组。
+  // 两个 SortableCollectionList 各自持有 DndContext，天然禁止跨组拖拽。
+  const builtin = collections.find((c) => c.is_builtin === 1);
+  const normalCollections = collections.filter(
+    (c) => c.is_builtin !== 1 && c.kind !== "watched" && c.kind !== "tag",
+  );
+  const watchedCollections = collections.filter((c) => c.kind === "watched");
+  const tagCollections = collections.filter((c) => c.kind === "tag");
+
+  const openCreateSmart = useCallback(() => {
+    setSmartEditing(null);
+    setSmartDialogOpen(true);
+  }, []);
+
+  const openEditSmart = useCallback((collection: Collection) => {
+    setSmartEditing(collection);
+    setSmartDialogOpen(true);
+  }, []);
+
+  const renderSection = useCallback(
+    (kind: SectionKind) => {
+      const common = {
+        sectionKind: kind,
+        activeId,
+        onActiveIdChange,
+        onEditSmart: openEditSmart,
+        onRename: openRenameDialog,
+        onDelete: setDeleteTarget,
+      };
+      if (kind === "normal") {
+        return (
+          <CollectionSection
+            {...common}
+            expanded={normalExpanded}
+            onToggle={toggleNormal}
+            label={t("sidebar.collections")}
+            icon={Star}
+            collections={normalCollections}
+            addButton={
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 text-muted-foreground hover:bg-primary-hover hover:text-foreground"
+                  >
+                    <Plus className="size-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-40">
+                  <DropdownMenuItem onClick={openCreateDialog}>
+                    <Star className="mr-2 size-3.5" />
+                    {t("sidebar.newManualCollection")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={openCreateSmart}>
+                    <Sparkles className="mr-2 size-3.5" />
+                    {t("sidebar.newSmartCollection")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            }
+          />
+        );
+      }
+      if (kind === "watched") {
+        return (
+          <CollectionSection
+            {...common}
+            expanded={watchedExpanded}
+            onToggle={toggleWatched}
+            label={t("watched.section")}
+            icon={FolderSync}
+            collections={watchedCollections}
+            onAdd={() => window.dispatchEvent(new Event(UI_EVENTS.OPEN_WATCHED_DIALOG))}
+          />
+        );
+      }
+      return (
+        <CollectionSection
+          {...common}
+          expanded={tagExpanded}
+          onToggle={toggleTag}
+          label={t("tagCollection.section")}
+          icon={Tags}
+          collections={tagCollections}
+          onAdd={() => setTagDialogOpen(true)}
+        />
+      );
+    },
+    [
+      activeId,
+      onActiveIdChange,
+      openEditSmart,
+      openRenameDialog,
+      normalCollections,
+      watchedCollections,
+      tagCollections,
+      normalExpanded,
+      toggleNormal,
+      t,
+      openCreateDialog,
+      openCreateSmart,
+      watchedExpanded,
+      toggleWatched,
+      tagExpanded,
+      toggleTag,
+    ],
+  );
   return (
     <div className="flex h-full w-52 shrink-0 flex-col overflow-hidden border-r border-border/50">
       {/* 顶部固定：壁纸库 + My Favorites 单独置顶 */}
@@ -202,103 +354,47 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
 
       <Separator className="my-1" />
 
-      {/* 中间可滚动：两个手风琴，各自折叠、各自内部拖拽排序 */}
-      <div className="flex-1 overflow-y-auto p-1">
-        <div className="mb-1 flex items-center justify-between px-3">
-          <button
-            type="button"
-            onClick={toggleNormal}
-            className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-foreground/40 hover:text-foreground"
-          >
-            {normalExpanded ? (
-              <ChevronDown className="size-3" />
-            ) : (
-              <ChevronRight className="size-3" />
-            )}
-            <Star className="size-3" />
-            {t("sidebar.collections")}
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6 text-muted-foreground hover:text-foreground hover:bg-primary-hover"
-              >
-                <Plus className="size-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuItem onClick={openCreateDialog}>
-                <Star className="mr-2 size-3.5" />
-                {t("sidebar.newManualCollection")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={openCreateSmart}>
-                <Sparkles className="mr-2 size-3.5" />
-                {t("sidebar.newSmartCollection")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        {normalExpanded && (
-          <Suspense
-            fallback={
-              <div className="flex h-24 items-center justify-center">
-                <div className="size-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+      {/* 中间可滚动：三组手风琴，组级顺序可拖拽（localStorage），组内各自排序 */}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={({ active }) => {
+          if (isGroupDragId(active.id)) {
+            setActiveSection(String(active.id).slice("group:".length) as SectionKind);
+          }
+        }}
+        onDragCancel={() => setActiveSection(null)}
+        onDragEnd={handleGroupDragEnd}
+      >
+        <SortableContext
+          items={sectionOrder.map((kind) => groupDragId(kind))}
+          strategy={verticalListSortingStrategy}
+        >
+          <div className="flex-1 overflow-y-auto p-1">
+            {sectionOrder.map((kind, index) => (
+              <div key={kind}>
+                {renderSection(kind)}
+                {index < sectionOrder.length - 1 && <Separator className="my-1" />}
               </div>
-            }
-          >
-            <SortableCollectionList
-              collections={normalCollections}
-              activeId={activeId}
-              onActiveIdChange={onActiveIdChange}
-              onEditSmart={openEditSmart}
-              onRename={openRenameDialog}
-              onDelete={setDeleteTarget}
-            />
-          </Suspense>
-        )}
-
-        <Separator className="my-1" />
-
-        <div className="mb-1 flex items-center px-3">
-          <button
-            type="button"
-            onClick={toggleWatched}
-            className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-foreground/40 hover:text-foreground"
-          >
-            {watchedExpanded ? (
-              <ChevronDown className="size-3" />
-            ) : (
-              <ChevronRight className="size-3" />
-            )}
-            <FolderSync className="size-3" />
-            {t("watched.section")}
-          </button>
-        </div>
-
-        {watchedExpanded && (
-          <Suspense
-            fallback={
-              <div className="flex h-24 items-center justify-center">
-                <div className="size-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-              </div>
-            }
-          >
-            <SortableCollectionList
-              collections={watchedCollections}
-              activeId={activeId}
-              onActiveIdChange={onActiveIdChange}
-              onEditSmart={openEditSmart}
-              onRename={openRenameDialog}
-              onDelete={setDeleteTarget}
-            />
-          </Suspense>
-        )}
-      </div>
-
-      <Separator className="my-1" />
+            ))}
+          </div>
+        </SortableContext>
+        <DragOverlay dropAnimation={null}>
+          {activeSection ? (
+            <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-xs font-medium uppercase tracking-wide shadow-lg">
+              {(() => {
+                const { Icon, label } = sectionMeta[activeSection];
+                return (
+                  <>
+                    <Icon className="size-3" />
+                    <span className="truncate">{label}</span>
+                  </>
+                );
+              })()}
+            </div>
+          ) : null}
+        </DragOverlay>
+      </DndContext>
 
       {/* 回收站置底，不随中间列表滚动 */}
       <div className="shrink-0 p-1">
@@ -375,6 +471,12 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {tagDialogOpen && (
+        <Suspense fallback={null}>
+          <TagCollectionDialog open={tagDialogOpen} onOpenChange={setTagDialogOpen} />
+        </Suspense>
+      )}
 
       {smartDialogOpen && (
         <Suspense fallback={null}>

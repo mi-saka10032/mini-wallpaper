@@ -129,3 +129,12 @@ pub struct PreviewSmartCountRequest {
     #[garde(length(min = 1))]
     pub rule_json: String,
 }
+
+/// 新建标签收藏夹请求（同时创建绑定 tag）
+#[derive(Debug, Deserialize, Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTagCollectionRequest {
+    /// 标签名：trim 后 1~32 个字符，全表唯一
+    #[garde(length(chars, min = 1, max = 32))]
+    pub name: String,
+}

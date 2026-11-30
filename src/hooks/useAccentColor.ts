@@ -232,6 +232,7 @@ export function useAccentColor() {
 
   const setAccentColor = useCallback(
     (value: string) => {
+      console.log("accentColor", value);
       updateSetting(SETTING_KEYS.ACCENT_COLOR, value);
     },
     [updateSetting],

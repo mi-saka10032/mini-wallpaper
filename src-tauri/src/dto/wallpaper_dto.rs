@@ -18,3 +18,14 @@ pub struct DeleteWallpapersRequest {
     #[garde(length(min = 1))]
     pub ids: Vec<i32>,
 }
+
+/// 重命名壁纸请求（只改应用显示名，不动文件名 / file_path / source_key）
+#[derive(Debug, Deserialize, Validate)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameWallpaperRequest {
+    #[garde(range(min = 1))]
+    pub id: i32,
+    /// 名称：trim 后 1~200 个字符
+    #[garde(length(chars, min = 1, max = 200))]
+    pub name: String,
+}

@@ -47,7 +47,7 @@ export type Signal = (typeof Signal)[keyof typeof Signal];
  * 收藏夹自身的增删改另发 `collections` 供侧边栏与规则编辑回填。
  */
 const COMMAND_SIGNALS: Record<string, readonly Signal[]> = {
-  [COMMANDS.TOGGLE_FAVORITE]: [Signal.VIEW, Signal.FAVORITES],
+  [COMMANDS.TOGGLE_FAVORITE]: [Signal.VIEW],
   [COMMANDS.ADD_WALLPAPERS_TO_COLLECTION]: [Signal.VIEW, Signal.FAVORITES],
   [COMMANDS.REMOVE_WALLPAPERS_FROM_COLLECTION]: [Signal.VIEW, Signal.FAVORITES],
   [COMMANDS.REORDER_COLLECTION_WALLPAPERS]: [Signal.VIEW],

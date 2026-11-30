@@ -5,8 +5,6 @@ export const COMMANDS = {
   GET_WALLPAPERS: "get_wallpapers",
   GET_WALLPAPER: "get_wallpaper",
   IMPORT_WALLPAPERS: "import_wallpapers",
-  IMPORT_WALLPAPER_BYTES: "import_wallpaper_bytes",
-  SAVE_VIDEO_THUMBNAIL: "save_video_thumbnail",
   RENAME_WALLPAPER: "rename_wallpaper",
   DELETE_WALLPAPERS: "delete_wallpapers",
   GET_TRASHED_WALLPAPERS: "get_trashed_wallpapers",
@@ -472,14 +470,6 @@ export interface CommandMap {
   [COMMANDS.IMPORT_WALLPAPERS]: {
     params: { req: ImportWallpapersReq };
     result: Wallpaper[];
-  };
-  [COMMANDS.IMPORT_WALLPAPER_BYTES]: {
-    params: Record<string, never>;
-    result: Wallpaper;
-  };
-  [COMMANDS.SAVE_VIDEO_THUMBNAIL]: {
-    params: Record<string, never>;
-    result: string;
   };
   [COMMANDS.RENAME_WALLPAPER]: {
     params: { req: RenameWallpaperReq };

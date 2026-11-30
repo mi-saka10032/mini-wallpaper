@@ -43,8 +43,9 @@ export function useDropImport({
   onImportPaths,
 }: {
   enabled: boolean;
-  onImport: (files: File[]) => void | Promise<void>;
-  onImportPaths?: (paths: string[]) => void | Promise<void>;
+  /** HTML5 降级通道：无原生通道时才需要 */
+  onImport?: (files: File[]) => void | Promise<void>;
+  onImportPaths: (paths: string[]) => void | Promise<void>;
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
   const dragCounterRef = useRef(0);
@@ -57,7 +58,6 @@ export function useDropImport({
 
   // 原生拖放通道：仅在 Tauri 容器内生效
   useEffect(() => {
-    if (!onImportPathsRef.current) return;
     if (!("__TAURI_INTERNALS__" in window)) return;
 
     let unlisten: (() => void) | undefined;
@@ -143,7 +143,7 @@ export function useDropImport({
 
       const files = Array.from(e.dataTransfer.files);
       if (files.length === 0) return;
-      void Promise.resolve(onImport(files)).catch(() => {});
+      void Promise.resolve(onImport?.(files)).catch(() => {});
     };
 
     return {

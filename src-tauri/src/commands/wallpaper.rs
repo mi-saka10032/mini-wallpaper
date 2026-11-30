@@ -4,7 +4,9 @@ use tauri::{Manager, State};
 use tokio::sync::Mutex;
 
 use crate::application::wallpaper::DeletionMode;
-use crate::application::{wallpaper as wallpaper_use_cases, AppServices};
+use crate::application::{
+    video_thumbnail as video_thumbnail_use_case, wallpaper as wallpaper_use_cases, AppServices,
+};
 use crate::context::AppContext;
 use crate::dto::wallpaper_dto::{
     DeleteWallpapersRequest, ImportWallpapersRequest, RenameWallpaperRequest,
@@ -12,6 +14,7 @@ use crate::dto::wallpaper_dto::{
 use crate::dto::Validated;
 use crate::entities::wallpaper;
 use crate::services::wallpaper_service;
+use crate::services::watched_folder_service::VideoThumbSource;
 use crate::tasks::registry::TaskRegistry;
 
 use super::error::CommandResult;
@@ -46,7 +49,7 @@ pub async fn get_wallpaper(
 /// 导入壁纸（接收文件路径数组，复制到应用目录，生成缩略图，写入数据库）
 ///
 /// 图片/GIF 缩略图在此生成；视频缩略图由前端 canvas 抽帧后通过
-/// `save_video_thumbnail` 单独写入。
+/// 视频缩略图由后端抽帧子线程异步写入。
 #[tauri::command]
 pub async fn import_wallpapers(
     ctx: State<'_, Arc<AppContext>>,
@@ -59,81 +62,22 @@ pub async fn import_wallpapers(
     let wallpapers_dir = app_data_dir.join("wallpapers");
     let thumbnails_dir = app_data_dir.join("thumbnails");
 
-    Ok(
+    let models =
         wallpaper_service::import_batch(&app_ctx.db, req.paths, &wallpapers_dir, &thumbnails_dir)
-            .await?,
-    )
-}
-
-/// 通过字节方式导入单个壁纸（H5 拖拽场景，raw body 直传）
-///
-/// 与 `import_wallpapers` 区别：直接接收字节内容，不依赖 Tauri 注入的
-/// File.path 属性，适用于 dragDropEnabled = false 场景。
-///
-/// 字节数据通过 Tauri v2 raw body（`InvokeBody::Raw`）直传，避免 JSON
-/// 数组序列化开销；文件名经 `fileName` 请求头传入（前端 encodeURIComponent 编码）。
-#[tauri::command]
-pub async fn import_wallpaper_bytes(
-    ctx: State<'_, Arc<AppContext>>,
-    request: tauri::ipc::Request<'_>,
-) -> CommandResult<wallpaper::Model> {
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("import_wallpaper_bytes 需要 raw body（Uint8Array）".into());
-    };
-
-    let file_name = request
-        .headers()
-        .get("fileName")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| urlencoding::decode(s).ok().map(|c| c.into_owned()))
-        .ok_or("import_wallpaper_bytes 缺少有效的 fileName 请求头")?;
-
-    let app_ctx: &AppContext = ctx.inner();
-    let app_data_dir = app_ctx.app_handle.path().app_data_dir()?;
-    let wallpapers_dir = app_data_dir.join("wallpapers");
-    let thumbnails_dir = app_data_dir.join("thumbnails");
-
-    Ok(wallpaper_service::import_single_from_bytes(
-        &app_ctx.db,
-        file_name,
-        data.clone(),
-        &wallpapers_dir,
-        &thumbnails_dir,
-    )
-    .await?)
-}
-
-/// 保存视频缩略图（前端 canvas 抽帧后回传字节数据）
-///
-/// 字节数据通过 Tauri v2 raw body（`InvokeBody::Raw`）直传，避免 JSON
-/// 序列化开销；`wallpaperId` 经请求头传入。
-#[tauri::command]
-pub async fn save_video_thumbnail(
-    ctx: State<'_, Arc<AppContext>>,
-    request: tauri::ipc::Request<'_>,
-) -> CommandResult<String> {
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("save_video_thumbnail 需要 raw body（Uint8Array）".into());
-    };
-
-    let wallpaper_id: i32 = request
-        .headers()
-        .get("wallpaperId")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok())
-        .ok_or("save_video_thumbnail 缺少有效的 wallpaperId 请求头")?;
-
-    let app_ctx: &AppContext = ctx.inner();
-    let app_data_dir = app_ctx.app_handle.path().app_data_dir()?;
-    let thumbnails_dir = app_data_dir.join("thumbnails");
-
-    Ok(wallpaper_service::save_video_thumbnail(
-        &app_ctx.db,
-        wallpaper_id,
-        data.clone(),
-        &thumbnails_dir,
-    )
-    .await?)
+            .await?;
+    // 抽帧异步调度：不阻塞导入结果返回；失败项保持 thumb_path 为空。
+    video_thumbnail_use_case::schedule_video_thumbnails(
+        app_ctx,
+        models
+            .iter()
+            .filter(|m| m.r#type == "video")
+            .map(|m| VideoThumbSource {
+                id: m.id,
+                file_path: m.file_path.clone(),
+            })
+            .collect(),
+    );
+    Ok(models)
 }
 
 /// 批量删除壁纸 —— 语义为「移入回收站」（软删除 + 窗口/定时器联动）

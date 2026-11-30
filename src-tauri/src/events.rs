@@ -264,3 +264,14 @@ pub struct RendererErrorPayload {
 impl EventPayload for RendererErrorPayload {
     const EVENT_NAME: &'static str = "renderer-error";
 }
+
+/// 视频缩略图生成完成：只携带已落盘的 wallpaper id。
+/// 前端收到后不自动刷新，仅提示用户可刷新查看封面。
+#[derive(Clone, Serialize)]
+pub struct VideoThumbnailReadyPayload {
+    pub ids: Vec<i32>,
+}
+
+impl EventPayload for VideoThumbnailReadyPayload {
+    const EVENT_NAME: &'static str = "video-thumbnail-ready";
+}

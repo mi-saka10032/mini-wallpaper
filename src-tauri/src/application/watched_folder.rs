@@ -12,7 +12,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use tauri::Manager;
 use tokio::sync::Mutex;
 
-use super::AppServices;
+use super::{video_thumbnail, AppServices};
 use crate::context::AppContext;
 use crate::entities::watched_folder;
 use crate::services::watched_folder_service;
@@ -114,6 +114,7 @@ pub async fn create_or_reactivate(
     };
     result.image_count = report.added.saturating_sub(report.new_videos.len());
     result.video_count = report.new_videos.len();
+    video_thumbnail::schedule_video_thumbnails(ctx, report.new_videos.clone());
     result.report = report;
     if result.report.removed > 0 {
         watched_effects::reconcile(ctx).await;
@@ -187,6 +188,7 @@ pub async fn probe_and_sync_one(
     if report.removed > 0 {
         watched_effects::reconcile(ctx).await;
     }
+    video_thumbnail::schedule_video_thumbnails(ctx, report.new_videos.clone());
     Ok(report)
 }
 

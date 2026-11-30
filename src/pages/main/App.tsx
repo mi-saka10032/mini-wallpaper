@@ -119,6 +119,16 @@ const App: React.FC = () => {
     });
   }, []);
 
+  // 视频封面异步生成完成：只提示用户，不强制刷新视图
+  useEffect(() => {
+    const unlisten = listen(EVENTS.VIDEO_THUMBNAIL_READY, () => {
+      toast.info(t("main.videoThumbnailReady"));
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [t]);
+
   // 后端快捷键 / 托盘触发的收藏变更不经过前端 invoke，需手动发布
   useEffect(() => {
     const unlisten = listen(EVENTS.FAVORITES_CHANGED, ({ wallpaper_id, favorited }) => {

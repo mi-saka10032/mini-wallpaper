@@ -87,7 +87,8 @@
     "importSummarySeparator": "，",
     "importFailed": "导入失败：{{reason}}",
     "importNothing": "没有可导入的文件",
-    "tagNoSort": "标签收藏夹不可排序、不可编辑"
+    "tagNoSort": "标签收藏夹不可排序、不可编辑",
+    "videoThumbnailReady": "视频封面已生成，刷新后可见"
   },
   "monitor": {
     "title": "显示器设置",

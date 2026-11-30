@@ -10,6 +10,7 @@ pub mod windows;
 pub mod asset_scope;
 pub mod global_shortcut;
 pub mod tray;
+pub mod video_thumbnail;
 pub mod wallpaper_renderer;
 
 /// 展示用路径：Windows 的 canonicalize 会带 `\\?\` 扩展长度前缀，

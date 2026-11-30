@@ -179,11 +179,14 @@ const AccentColorToggle: React.FC = () => {
               {/* ColorPicker */}
               <div className="accent-color-picker">
                 <ColorPicker
-                  value={new Color({ h: hsbColor.h, s: hsbColor.s * 100, b: hsbColor.b * 100 })}
+                  // 全链路统一 0~1：value 构造、面板拖拽、hue 条的 s/b 都是 0~1。
+                  // fast-color 的 toHsb() 原样返回构造值，混用 0~100 会让面板拖拽
+                  // 产出的 s=0.8 被当成 0.8% → chroma 溢出或变灰。
+                  value={new Color({ h: hsbColor.h, s: hsbColor.s, b: hsbColor.b })}
                   disabledAlpha
                   onChange={(color) => {
                     const hsb = color.toHsb();
-                    setHsbColor({ h: hsb.h, s: hsb.s / 100, b: hsb.b / 100 });
+                    setHsbColor({ h: hsb.h, s: hsb.s, b: hsb.b });
                   }}
                 />
               </div>

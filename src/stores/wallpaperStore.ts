@@ -47,6 +47,8 @@ interface WallpaperState {
   fetchWallpapers: () => Promise<void>;
   /** 根据 ID 列表精确刷新 store 中对应壁纸（不全量拉取） */
   refreshByIds: (ids: number[]) => Promise<void>;
+  /** 局部改壁纸显示名：不发失效信号（乐观操作成功后固化） */
+  applyNameChange: (id: number, name: string) => void;
 
   /** 切换视图并拉取对应数据（内部带竞态守卫） */
   setActiveId: (id: number) => Promise<void>;
@@ -299,6 +301,12 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       if (seq === viewRequestSeq) set({ viewLoadingReason: null });
     }
   },
+
+  applyNameChange: (id, name) =>
+    set((state) => ({
+      wallpapers: state.wallpapers.map((w) => (w.id === id ? { ...w, name } : w)),
+      viewWallpapers: state.viewWallpapers.map((w) => (w.id === id ? { ...w, name } : w)),
+    })),
 
   refreshByIds: async (ids: number[]) => {
     const results = await Promise.all(ids.map((id) => fetchWallpaperById(id)));

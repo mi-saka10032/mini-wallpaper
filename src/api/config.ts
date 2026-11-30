@@ -7,6 +7,7 @@ export const COMMANDS = {
   IMPORT_WALLPAPERS: "import_wallpapers",
   IMPORT_WALLPAPER_BYTES: "import_wallpaper_bytes",
   SAVE_VIDEO_THUMBNAIL: "save_video_thumbnail",
+  RENAME_WALLPAPER: "rename_wallpaper",
   DELETE_WALLPAPERS: "delete_wallpapers",
   GET_TRASHED_WALLPAPERS: "get_trashed_wallpapers",
   RESTORE_WALLPAPERS: "restore_wallpapers",
@@ -133,6 +134,10 @@ export interface AddWatchedFolderResult {
   report: WatchedSyncReport;
 }
 
+export interface RenameWallpaperReq {
+  id: number;
+  name: string;
+}
 export interface AddWatchedFolderReq {
   path: string;
 }
@@ -467,6 +472,10 @@ export interface CommandMap {
   [COMMANDS.SAVE_VIDEO_THUMBNAIL]: {
     params: Record<string, never>;
     result: string;
+  };
+  [COMMANDS.RENAME_WALLPAPER]: {
+    params: { req: RenameWallpaperReq };
+    result: void;
   };
   [COMMANDS.DELETE_WALLPAPERS]: {
     params: { req: DeleteWallpapersReq };

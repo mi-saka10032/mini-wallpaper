@@ -12,6 +12,7 @@ import {
   type FC,
 } from "react";
 import { useTranslation } from "react-i18next";
+import EditableWallpaperName from "@/components/wallpaper/EditableWallpaperName";
 
 import type { Wallpaper } from "@/api/config";
 import { getWallpaperTags } from "@/api/tag";
@@ -459,7 +460,12 @@ const PreviewDialog: FC = memo(() => {
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-white/10 px-4 py-2.5 text-[11px]">
-          <span className="max-w-40 truncate font-medium text-white/90">{wallpaper.name}</span>
+          <EditableWallpaperName
+            id={wallpaper.id}
+            name={wallpaper.name}
+            className="font-medium text-white/90"
+            dark
+          />
           {resolution && <span>{resolution}</span>}
           {fileSize && <span>{fileSize}</span>}
           <span className="uppercase">{t(`preview.${wallpaper.type}`)}</span>

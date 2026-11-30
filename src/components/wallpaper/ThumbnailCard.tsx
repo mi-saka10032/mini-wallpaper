@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import LazyImage from "@/components/ui/LazyImage";
 import type { Wallpaper } from "@/api/config";
+import EditableWallpaperName from "@/components/wallpaper/EditableWallpaperName";
 
 // ============ 类型定义 ============
 
@@ -94,7 +95,11 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
       {/* 文件信息 */}
       <div className="flex items-center gap-1.5 px-2 py-1.5">
         <TypeIcon className="size-3.5 shrink-0 text-foreground/40" />
-        <span className="truncate text-xs text-foreground">{wallpaper.name}</span>
+        <EditableWallpaperName
+          id={wallpaper.id}
+          name={wallpaper.name}
+          className="text-xs text-foreground"
+        />
       </div>
 
       {/* 类型角标 */}

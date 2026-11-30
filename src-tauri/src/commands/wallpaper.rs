@@ -6,7 +6,9 @@ use tokio::sync::Mutex;
 use crate::application::wallpaper::DeletionMode;
 use crate::application::{wallpaper as wallpaper_use_cases, AppServices};
 use crate::context::AppContext;
-use crate::dto::wallpaper_dto::{DeleteWallpapersRequest, ImportWallpapersRequest};
+use crate::dto::wallpaper_dto::{
+    DeleteWallpapersRequest, ImportWallpapersRequest, RenameWallpaperRequest,
+};
 use crate::dto::Validated;
 use crate::entities::wallpaper;
 use crate::services::wallpaper_service;
@@ -200,4 +202,19 @@ pub async fn purge_wallpapers(
 pub async fn empty_trash(ctx: State<'_, Arc<AppContext>>) -> CommandResult<u64> {
     let app_ctx: &AppContext = ctx.inner();
     Ok(crate::application::trash::empty_trash(app_ctx).await?)
+}
+
+/// 重命名壁纸（只改显示名，不动源文件）。
+#[tauri::command]
+pub async fn rename_wallpaper(
+    ctx: State<'_, Arc<AppContext>>,
+    req: Validated<RenameWallpaperRequest>,
+) -> CommandResult<()> {
+    let req = req.into_inner();
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err("壁纸名称不能为空".into());
+    }
+    wallpaper_service::rename(&ctx.db, req.id, name).await?;
+    Ok(())
 }

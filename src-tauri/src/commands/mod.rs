@@ -47,7 +47,7 @@ pub use toast::close_toast_window;
 pub use wallpaper::{
     delete_wallpapers, empty_trash, get_supported_extensions, get_trashed_wallpapers,
     get_wallpaper, get_wallpapers, import_wallpaper_bytes, import_wallpapers, purge_wallpapers,
-    restore_wallpapers, save_video_thumbnail,
+    rename_wallpaper, restore_wallpapers, save_video_thumbnail,
 };
 #[allow(unused_imports)]
 pub use watched_folder::{
@@ -65,6 +65,7 @@ macro_rules! all_handlers {
             $crate::commands::wallpaper::import_wallpapers,
             $crate::commands::wallpaper::import_wallpaper_bytes,
             $crate::commands::wallpaper::save_video_thumbnail,
+            $crate::commands::wallpaper::rename_wallpaper,
             $crate::commands::wallpaper::delete_wallpapers,
             $crate::commands::wallpaper::get_trashed_wallpapers,
             $crate::commands::wallpaper::restore_wallpapers,

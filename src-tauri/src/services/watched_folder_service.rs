@@ -573,8 +573,9 @@ async fn insert_watched_wallpaper<C: ConnectionTrait>(
     folder_id: i32,
     entry: &FileEntry,
 ) -> Result<wallpaper::Model> {
+    // 保留完整文件名（含后缀）：用户按 .mp4 / .png 搜索时直接命中 name。
     let name = Path::new(&entry.path)
-        .file_stem()
+        .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(&entry.key)
         .to_string();

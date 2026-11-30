@@ -556,6 +556,21 @@ pub async fn import_single_from_bytes(
 ///
 /// 接收前端传来的图片字节数据（WebP/JPEG），持久化到 thumbnails 目录，
 /// 并更新对应壁纸记录的 thumb_path。
+/// 只改应用显示名（wallpapers.name），不动 file_path / source_key。
+/// 用户搜索依赖 name 里的后缀，故后缀由调用方保留，本函数只接受完整新名称。
+pub async fn rename(db: &DatabaseConnection, id: i32, name: &str) -> Result<()> {
+    let active: wallpaper::ActiveModel = wallpaper::ActiveModel {
+        id: Set(id),
+        name: Set(name.to_string()),
+        ..Default::default()
+    };
+    active
+        .update(db)
+        .await
+        .context("Failed to rename wallpaper")?;
+    Ok(())
+}
+
 pub async fn save_video_thumbnail(
     db: &DatabaseConnection,
     wallpaper_id: i32,

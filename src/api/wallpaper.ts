@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { COMMANDS, type Wallpaper } from "./config";
+import { COMMANDS, type RenameWallpaperReq, type Wallpaper } from "./config";
 import { invoke } from "./invoke";
 
 /**
@@ -71,4 +71,9 @@ export async function purgeBatch(ids: number[]): Promise<number> {
 /** 清空回收站（彻底删除其中全部壁纸，不可恢复） */
 export async function emptyTrash(): Promise<number> {
   return invoke(COMMANDS.EMPTY_TRASH);
+}
+
+/** 只改壁纸显示名（不动源文件 / file_path） */
+export function renameWallpaper(req: RenameWallpaperReq): Promise<void> {
+  return invoke(COMMANDS.RENAME_WALLPAPER, req);
 }

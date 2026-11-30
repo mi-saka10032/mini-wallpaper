@@ -51,8 +51,8 @@ pub use wallpaper::{
 };
 #[allow(unused_imports)]
 pub use watched_folder::{
-    add_watched_folder, delete_watched_wallpapers, list_watched_folders, remove_watched_folder,
-    set_active_view, set_watched_enabled, set_watched_interval, sync_watched_folder,
+    add_watched_folder, list_watched_folders, remove_watched_folder, set_active_view,
+    set_watched_enabled, set_watched_interval, sync_watched_folder,
 };
 /// 聚合所有 command，供 lib.rs 一行调用
 macro_rules! all_handlers {
@@ -129,7 +129,6 @@ macro_rules! all_handlers {
             $crate::commands::watched_folder::set_active_view,
             $crate::commands::watched_folder::set_watched_enabled,
             $crate::commands::watched_folder::set_watched_interval,
-            $crate::commands::watched_folder::delete_watched_wallpapers,
         ]
     };
 }

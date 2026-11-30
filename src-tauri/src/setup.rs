@@ -32,7 +32,7 @@ pub fn focus_existing_window(app: &tauri::AppHandle, _args: Vec<String>, _cwd: S
 pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     register_logger(app)?;
     register_runtime_state(app)?;
-    register_tray(app)?;
+    spawn_tray(app);
     register_shortcuts(app);
     hide_main_on_autostart(app)?;
     spawn_trash_purge(app);
@@ -46,16 +46,17 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn start_watched_folders(app: &mut tauri::App) {
     let ctx = app.state::<Arc<AppContext>>().inner().clone();
     let handle = app.handle().clone();
-    if let Err(e) = tauri::async_runtime::block_on(
-        crate::services::watched_folder_service::restore_asset_scopes(&handle, &ctx.db),
-    ) {
+    if let Err(e) =
+        tauri::async_runtime::block_on(crate::platform::asset_scope::restore(&handle, &ctx.db))
+    {
         warn!("[Watched] 启动重放 asset scope 失败: {e:#}");
     }
 
     // 每个 enabled=1 的目录各自一个 task，key = watched_scan:{folder_id}；
     // TaskRegistry 同 key 幂等，启动时注册表为空无需额外判断。
+    // task 注册不依赖后续 setup 步骤：转 spawn，避免阻塞启动。
     let registry = app.state::<Arc<Mutex<TaskRegistry>>>().inner().clone();
-    tauri::async_runtime::block_on(async {
+    tauri::async_runtime::spawn(async move {
         let folders = watched_folder::Entity::find()
             .filter(watched_folder::Column::Enabled.eq(1))
             .filter(watched_folder::Column::Valid.eq(1))
@@ -138,6 +139,18 @@ fn hide_main_on_autostart(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 托盘注册转 spawn：用户不会在启动瞬间点托盘；
+/// 失败只 warn 不中止启动（托盘可用性不该阻止主应用）。
+/// refresh_tray_menu 已有「托盘未注册则跳过」兜底。
+fn spawn_tray(app: &tauri::App) {
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = register_tray(&handle).await {
+            warn!("[Setup] 托盘注册失败: {e:#}");
+        }
+    });
+}
+
 /// 快捷键要读数据库键位，并派发到 TaskRegistry，所以放在两者注册之后。
 ///
 /// 用 spawn 而非 block_on：注册所需的 AppContext / TaskRegistry / 快捷键 plugin
@@ -215,6 +228,6 @@ fn spawn_trash_purge(app: &tauri::App) {
     tauri::async_runtime::spawn(async move {
         // 入口层取一次共享状态，service 内部零反查。
         let ctx = app_handle.state::<Arc<AppContext>>();
-        crate::services::trash_maintenance::purge_expired_on_startup(ctx.inner()).await;
+        crate::application::trash_maintenance::purge_expired_on_startup(ctx.inner()).await;
     });
 }

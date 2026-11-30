@@ -268,17 +268,14 @@ pub async fn get_wallpapers(
     collection_id: i32,
 ) -> Result<Vec<wallpaper::Model>> {
     // 智能收藏夹：委托规则引擎实时求值（不物化成员）
-    let is_watched = if let Some(model) = collection::Entity::find_by_id(collection_id)
+    if let Some(model) = collection::Entity::find_by_id(collection_id)
         .one(db)
         .await?
     {
         if model.kind == "smart" {
             return crate::services::smart_collection_service::matched_wallpapers(db, &model).await;
         }
-        model.kind == "watched"
-    } else {
-        false
-    };
+    }
 
     // 通过关联表查询
     let cw_list = collection_wallpaper::Entity::find()
@@ -293,15 +290,11 @@ pub async fn get_wallpapers(
 
     let wallpaper_ids: Vec<i32> = cw_list.iter().map(|cw| cw.wallpaper_id).collect();
 
-    // 监听夹成员是 is_external=1，必须跳过 local_only()；普通夹仍走 active()。
-    let wallpapers = if is_watched {
-        wallpaper_service::undeleted()
-    } else {
-        wallpaper_service::active()
-    }
-    .filter(wallpaper::Column::Id.is_in(wallpaper_ids.iter().copied()))
-    .all(db)
-    .await?;
+    // 不再区分来源：所有收藏夹成员统一按「未删除」查询。
+    let wallpapers = wallpaper_service::undeleted()
+        .filter(wallpaper::Column::Id.is_in(wallpaper_ids.iter().copied()))
+        .all(db)
+        .await?;
 
     // 按关联表的 sort_order 排序
     let mut sorted = Vec::new();
@@ -536,10 +529,8 @@ pub async fn has_enough_wallpapers(db: &DatabaseConnection, collection_id: i32) 
 /// 用 `wallpaper_id IN (SELECT id FROM wallpapers WHERE deleted_at IS NULL)`
 /// 表达，避免为 6 个游标辅助函数逐一改写 join。
 ///
-/// **这里刻意不加 `is_external = 0`**：关联表按收藏夹分组隔离，普通夹的成员
-/// 全是本地导入（add_wallpapers 走 active() 校验，塞不进 external），
-/// 监听夹的成员全是 external。再加来源过滤会让监听夹成员数恒为 0。
-/// 全局「本地壁纸库」的隔离由 `wallpaper_service::local_only()` 负责。
+/// **这里刻意不加来源过滤**：关联表按收藏夹分组隔离，external 壁纸现在也能
+/// 进入普通夹 /「我喜欢」，来源过滤会让这类成员消失。
 fn active_member_filter() -> Condition {
     Condition::all().add(
         collection_wallpaper::Column::WallpaperId.in_subquery(
@@ -994,10 +985,9 @@ mod tests {
             .is_err());
     }
 
-    /// 关联表按夹隔离：监听夹成员是 external，不该被 local_only() 滤掉；
-    /// 同时本地夹仍不能看到 external 行。
+    /// 来源不再隔离：external 壁纸可以同时是监听夹与普通夹的成员。
     #[tokio::test]
-    async fn watched_collection_members_are_not_local_filtered() {
+    async fn external_wallpapers_are_visible_in_any_collection() {
         let root = TempDir::new();
         let db = test_db(&root).await;
         let watched = insert_collection(&db, "watched").await;
@@ -1033,6 +1023,7 @@ mod tests {
         assert_eq!(watched_members[0].id, external.id);
 
         let normal_members = get_wallpapers(&db, normal.id).await.unwrap();
-        assert!(normal_members.is_empty());
+        assert_eq!(normal_members.len(), 1);
+        assert_eq!(normal_members[0].id, external.id);
     }
 }

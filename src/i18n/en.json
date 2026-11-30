@@ -357,7 +357,10 @@
     "autoPurgeLabel": "Auto-delete expired items",
     "retentionLabel": "Retention period",
     "retentionUnit": "days",
-    "retentionRange": "Enter a number between 1 and 3650"
+    "retentionRange": "Enter a number between 1 and 3650",
+    "sourceHint": "Imported: purge deletes the file. Watched: purge moves the source file to the system Recycle Bin. Thumbnails are always removed.",
+    "localPurge": "Imported: permanently deleted on purge",
+    "externalPurge": "Watched: moved to Recycle Bin on purge"
   },
   "update": {
     "navUpdate": "About & Update",
@@ -448,6 +451,6 @@
     "interval": "Interval",
     "importDone": "Imported {{images}} images and {{videos}} videos in {{seconds}}s",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{; # more failed}}",
-    "moveToTrash": "Move to Recycle Bin"
+    "moveToTrash": "Move to App Trash"
   }
 }

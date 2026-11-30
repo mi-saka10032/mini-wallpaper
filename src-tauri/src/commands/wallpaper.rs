@@ -199,5 +199,5 @@ pub async fn purge_wallpapers(
 #[tauri::command]
 pub async fn empty_trash(ctx: State<'_, Arc<AppContext>>) -> CommandResult<u64> {
     let app_ctx: &AppContext = ctx.inner();
-    Ok(wallpaper_service::empty_trash(&app_ctx.db).await?)
+    Ok(crate::application::trash::empty_trash(app_ctx).await?)
 }

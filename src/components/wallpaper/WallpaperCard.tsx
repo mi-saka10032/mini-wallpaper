@@ -1,4 +1,4 @@
-import { Check, Move, Heart, Monitor } from "lucide-react";
+import { Check, Move, Heart, Monitor, ExternalLink, HardDriveDownload } from "lucide-react";
 import { memo, startTransition, useCallback, useMemo, useOptimistic } from "react";
 import { useTranslation } from "react-i18next";
 import { useSortable } from "@dnd-kit/sortable";
@@ -9,6 +9,7 @@ import { useWallpaperCardContextMenu } from "@/components/wallpaper/WallpaperCar
 import { useFavoritesStore } from "@/stores/favoritesStore";
 import { useMonitorsUsingWallpaper } from "@/hooks/useMonitorsUsingWallpaper";
 import type { Wallpaper } from "@/api/config";
+import { TRASH_VIEW_ID } from "@/constants/views";
 
 // ============ 类型定义 ============
 
@@ -101,6 +102,21 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
 
   // 左上角叠加层：选中指示器
   const overlayTopLeft = useMemo(() => {
+    // 回收站视图下标记来源：本地导入物理删除 / 监听源文件进系统回收站
+    if (activeId === TRASH_VIEW_ID && !manageMode) {
+      return (
+        <div
+          className="absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded-full bg-black/40 text-white/90 backdrop-blur-sm"
+          title={wallpaper.is_external === 1 ? t("trash.externalPurge") : t("trash.localPurge")}
+        >
+          {wallpaper.is_external === 1 ? (
+            <ExternalLink className="size-3" />
+          ) : (
+            <HardDriveDownload className="size-3" />
+          )}
+        </div>
+      );
+    }
     if (manageMode && selected) {
       return (
         <div className="absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
@@ -129,7 +145,15 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
         <Heart className={cn("size-3.5", optimisticFavorite && "fill-current")} />
       </button>
     );
-  }, [manageMode, selected, optimisticFavorite, handleToggleFavorite, t]);
+  }, [
+    activeId,
+    manageMode,
+    selected,
+    optimisticFavorite,
+    handleToggleFavorite,
+    t,
+    wallpaper.is_external,
+  ]);
 
   const overlayBottomRight = useMemo(() => {
     if (!sortable) return null;

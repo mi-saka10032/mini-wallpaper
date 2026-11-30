@@ -33,7 +33,10 @@ pub mod monitor;
 pub mod playlist;
 pub mod scene;
 pub mod settings;
+pub mod trash;
+pub mod trash_maintenance;
 pub mod wallpaper;
+pub mod watched_folder;
 
 /// 用例执行所需的显式依赖。
 ///

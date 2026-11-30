@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use crate::services::watched_folder_service;
+use crate::application::watched_folder;
 use crate::tasks::{TaskDeps, TaskSpawner};
 
 /// 监听扫描任务在 TaskRegistry 中的 key 前缀
@@ -36,7 +36,7 @@ impl TaskSpawner for WatchedFolderTask {
             loop {
                 tokio::time::sleep(interval).await;
                 let started = std::time::Instant::now();
-                match watched_folder_service::probe_and_sync_one(&ctx, folder_id).await {
+                match watched_folder::probe_and_sync_one(&ctx, folder_id).await {
                     Ok(report) => {
                         log::info!(
                             "[Watched] refresh folder={folder_id} added={} updated={} removed={} elapsed={:?}",

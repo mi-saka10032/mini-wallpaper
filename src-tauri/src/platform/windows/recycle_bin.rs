@@ -78,7 +78,7 @@ pub fn recycle_file(path: &Path) -> Result<()> {
 }
 
 /// 把 `\\?\C:\...` / `\\?\UNC\host\...` 还原成普通 Win32 路径。
-fn strip_extended_prefix(s: &str) -> String {
+pub(crate) fn strip_extended_prefix(s: &str) -> String {
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{}", rest)
     } else if let Some(rest) = s.strip_prefix(r"\\?\") {

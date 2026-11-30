@@ -73,7 +73,6 @@ const COMMAND_SIGNALS: Record<string, readonly Signal[]> = {
   // 内部调用，若发 VIEW 会触发 sync()→refreshView()→再同步的死循环。
   [COMMANDS.ADD_WATCHED_FOLDER]: [Signal.VIEW, Signal.COLLECTIONS],
   [COMMANDS.REMOVE_WATCHED_FOLDER]: [Signal.VIEW, Signal.COLLECTIONS],
-  [COMMANDS.DELETE_WATCHED_WALLPAPERS]: [Signal.VIEW],
 };
 
 interface PubSubState {

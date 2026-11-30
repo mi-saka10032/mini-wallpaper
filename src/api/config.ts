@@ -70,7 +70,6 @@ export const COMMANDS = {
   SET_ACTIVE_VIEW: "set_active_view",
   SET_WATCHED_ENABLED: "set_watched_enabled",
   SET_WATCHED_INTERVAL: "set_watched_interval",
-  DELETE_WATCHED_WALLPAPERS: "delete_watched_wallpapers",
 } as const;
 
 // ==================== 实体模型 ====================
@@ -120,8 +119,8 @@ export interface WatchedSyncReport {
   added: number;
   updated: number;
   removed: number;
-  /** 本次新增视频，前端进夹/刷新时据此补抽帧 */
-  new_video_ids: number[];
+  /** 本次新增视频的抽帧源（id + 文件路径） */
+  new_videos: { id: number; file_path: string }[];
 }
 
 export interface AddWatchedFolderResult {
@@ -129,16 +128,11 @@ export interface AddWatchedFolderResult {
   collection_id: number;
   /** 目录名，前端据此弹「手动更名」提示 */
   collection_name: string;
-  elapsed_ms: number;
   image_count: number;
   video_count: number;
   report: WatchedSyncReport;
 }
 
-export interface DeleteWatchedResult {
-  deleted: number;
-  errors: string[];
-}
 export interface AddWatchedFolderReq {
   path: string;
 }
@@ -158,9 +152,6 @@ export interface SetWatchedEnabledReq {
 export interface SetWatchedIntervalReq {
   id: number;
   intervalMs: number;
-}
-export interface DeleteWatchedWallpapersReq {
-  ids: number[];
 }
 
 /** 标签模型 */
@@ -684,9 +675,5 @@ export interface CommandMap {
   [COMMANDS.SET_WATCHED_INTERVAL]: {
     params: { req: SetWatchedIntervalReq };
     result: number;
-  };
-  [COMMANDS.DELETE_WATCHED_WALLPAPERS]: {
-    params: { req: DeleteWatchedWallpapersReq };
-    result: DeleteWatchedResult;
   };
 }

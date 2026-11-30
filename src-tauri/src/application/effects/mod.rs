@@ -19,6 +19,7 @@ pub mod favorite;
 pub mod play_count;
 pub mod setting;
 pub mod timers;
+pub mod watched;
 
 pub struct AppEffects<'a> {
     pub ctx: &'a AppContext,

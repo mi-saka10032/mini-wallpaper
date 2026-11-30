@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::context::AppContext;
 use crate::dto::app_setting_dto::{keys as setting_keys, DEFAULT_TRASH_RETENTION_DAYS};
-use crate::services::{app_setting_service, wallpaper_service};
+use crate::services::app_setting_service;
 
 /// 启动时清理回收站中的过期壁纸
 ///
@@ -64,7 +64,7 @@ pub async fn purge_expired_on_startup(ctx: &Arc<AppContext>) {
         };
 
     // 3. 执行清理
-    match wallpaper_service::purge_expired(&db, retention_days).await {
+    match crate::application::trash::purge_expired(ctx, retention_days).await {
         Ok(0) => {
             info!("[Trash] 无过期壁纸需清理（保留 {} 天）", retention_days);
         }

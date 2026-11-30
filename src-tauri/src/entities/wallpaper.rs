@@ -23,8 +23,8 @@ pub struct Model {
     pub deleted_at: Option<String>,
     /// 来源标志：0 = 本地导入（AppData 内有文件副本）；1 = 外部目录监听（不复制源文件）
     ///
-    /// 两类壁纸在业务上完全隔离，全部「本地壁纸库」查询走
-    /// `wallpaper_service::local_only()` 统一过滤，禁止在各 service 手写条件。
+    /// 数据来源标记；全应用查询统一走 `wallpaper_service::active()`（仅排除回收站），
+    /// 不再按来源隔离。
     pub is_external: i32,
     /// 所属监听目录；本地导入壁纸恒为 NULL
     pub watched_folder_id: Option<i32>,

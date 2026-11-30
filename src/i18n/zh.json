@@ -357,7 +357,10 @@
     "autoPurgeLabel": "自动清理过期壁纸",
     "retentionLabel": "保留天数",
     "retentionUnit": "天",
-    "retentionRange": "请输入 1~3650 之间的天数"
+    "retentionRange": "请输入 1~3650 之间的天数",
+    "sourceHint": "本地导入：彻底删除时物理删除；监听壁纸：彻底删除时源文件移入电脑回收站。缩略图缓存一律直接清理。",
+    "localPurge": "本地导入：彻底删除时物理删除",
+    "externalPurge": "监听壁纸：彻底删除时移入电脑回收站"
   },
   "update": {
     "navUpdate": "关于与更新",
@@ -448,6 +451,6 @@
     "interval": "扫描周期",
     "importDone": "已收录 {{images}} 张图片、{{videos}} 个视频，耗时 {{seconds}} 秒",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{；另有 # 个失败}}",
-    "moveToTrash": "移入电脑回收站"
+    "moveToTrash": "移入应用回收站"
   }
 }

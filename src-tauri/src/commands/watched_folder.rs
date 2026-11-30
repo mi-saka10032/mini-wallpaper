@@ -7,15 +7,15 @@
 
 use std::sync::Arc;
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::EntityTrait;
 use tauri::State;
 use tokio::sync::Mutex;
 
+use crate::application::{self, AppServices};
 use crate::context::AppContext;
 use crate::dto::watched_folder_dto::{
-    AddWatchedFolderRequest, DeleteWatchedWallpapersRequest, RemoveWatchedFolderRequest,
-    SetActiveViewRequest, SetWatchedEnabledRequest, SetWatchedIntervalRequest,
-    SyncWatchedFolderRequest,
+    AddWatchedFolderRequest, RemoveWatchedFolderRequest, SetActiveViewRequest,
+    SetWatchedEnabledRequest, SetWatchedIntervalRequest, SyncWatchedFolderRequest,
 };
 use crate::dto::Validated;
 use crate::entities::watched_folder;
@@ -24,39 +24,6 @@ use crate::tasks::registry::TaskRegistry;
 use crate::tasks::watched_folder::{watched_scan_key, WatchedFolderTask};
 
 use super::error::CommandResult;
-
-/// 从 DB 读所有开启监听的目录，补齐缺失的 task；已存在的 task 不动，
-/// 以免打乱其 sleep 计时。
-async fn ensure_tasks(
-    registry: &Arc<Mutex<TaskRegistry>>,
-    ctx: &AppContext,
-    skip_folder_id: Option<i32>,
-) {
-    let folders = watched_folder::Entity::find()
-        .filter(watched_folder::Column::Enabled.eq(1))
-        .filter(watched_folder::Column::Valid.eq(1))
-        .all(&ctx.db)
-        .await
-        .unwrap_or_default();
-
-    let mut reg = registry.lock().await;
-    for folder in folders {
-        let key = watched_scan_key(folder.id);
-        if skip_folder_id == Some(folder.id) {
-            reg.stop(&key);
-            continue;
-        }
-        if !reg.is_running(&key) {
-            reg.spawn(
-                key,
-                WatchedFolderTask {
-                    folder_id: folder.id,
-                    interval_ms: folder.scan_interval_ms as i64,
-                },
-            );
-        }
-    }
-}
 
 /// 监听目录列表（含失效条目，弹窗里提示用户）
 #[tauri::command]
@@ -75,9 +42,9 @@ pub async fn add_watched_folder(
     req: Validated<AddWatchedFolderRequest>,
 ) -> CommandResult<watched_folder_service::AddWatchedFolderResult> {
     let app_ctx: &AppContext = ctx.inner();
-    let result = watched_folder_service::create_or_reactivate(app_ctx, &req.path).await?;
+    let result = application::watched_folder::create_or_reactivate(app_ctx, &req.path).await?;
     // 新目录默认 enabled=0，因此这里不会有 task；仍调用一次保证状态一致。
-    ensure_tasks(registry.inner(), app_ctx, None).await;
+    application::watched_folder::ensure_tasks(registry.inner(), app_ctx, None).await?;
     Ok(result)
 }
 
@@ -90,7 +57,7 @@ pub async fn remove_watched_folder(
 ) -> CommandResult<()> {
     let app_ctx: &AppContext = ctx.inner();
     registry.lock().await.stop(&watched_scan_key(req.id));
-    watched_folder_service::remove_folder(app_ctx, req.id).await?;
+    application::watched_folder::remove_folder(app_ctx, req.id).await?;
     Ok(())
 }
 
@@ -171,7 +138,8 @@ pub async fn sync_watched_folder(
 ) -> CommandResult<watched_folder_service::SyncReport> {
     let app_ctx: &AppContext = ctx.inner();
     let started = std::time::Instant::now();
-    let report = watched_folder_service::sync_by_collection(app_ctx, req.collection_id).await?;
+    let report =
+        application::watched_folder::sync_by_collection(app_ctx, req.collection_id).await?;
     log::info!(
         "[Watched] manual refresh collection={} added={} updated={} removed={} elapsed={:?}",
         req.collection_id,
@@ -192,28 +160,7 @@ pub async fn set_active_view(
     registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetActiveViewRequest>,
 ) -> CommandResult<()> {
-    let app_ctx: &AppContext = ctx.inner();
-    let skip = if req.active_id > 0 {
-        watched_folder::Entity::find()
-            .filter(watched_folder::Column::CollectionId.eq(req.active_id))
-            .one(&app_ctx.db)
-            .await
-            .ok()
-            .flatten()
-            .map(|f| f.id)
-    } else {
-        None
-    };
-    ensure_tasks(registry.inner(), app_ctx, skip).await;
+    let svc = AppServices::new(ctx.inner(), registry.inner());
+    application::watched_folder::set_active_view(&svc, req.active_id).await?;
     Ok(())
-}
-
-/// 监听壁纸删除：源文件移出 + 硬删 DB，逐条处理，返回实际成功数。
-#[tauri::command]
-pub async fn delete_watched_wallpapers(
-    ctx: State<'_, Arc<AppContext>>,
-    req: Validated<DeleteWatchedWallpapersRequest>,
-) -> CommandResult<watched_folder_service::DeleteWatchedResult> {
-    let app_ctx: &AppContext = ctx.inner();
-    Ok(watched_folder_service::delete_watched_wallpapers(app_ctx, req.ids.clone()).await?)
 }

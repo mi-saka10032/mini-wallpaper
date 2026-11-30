@@ -38,7 +38,7 @@ pub async fn delete_wallpapers(
     // 2. 数据层写入
     let deleted = match mode {
         DeletionMode::Trash => wallpaper_service::trash_batch(&svc.ctx.db, ids).await?,
-        DeletionMode::Purge => wallpaper_service::delete_batch(&svc.ctx.db, ids).await?,
+        DeletionMode::Purge => crate::application::trash::purge_batch(svc.ctx, ids).await?,
     };
 
     // 3. 联动（定时器 + 窗口 + reconcile）：由 TaskRegistry 内部的 effects 完成，

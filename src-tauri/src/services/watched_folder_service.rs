@@ -5,8 +5,8 @@
 //! - **严格同步**：监听收藏夹的成员 == 目录下合规文件。文件消失即硬删记录，
 //!   不存在「软删除 / missing 状态」；目录失效则连收藏夹一起清空，
 //!   只保留 `watched_folders` 里的一条 `valid = 0` 记录等用户重选。
-//! - **与原链路隔离**：wallpapers 同表但 `is_external = 1`，本地查询统一走
-//!   `wallpaper_service::local_only()`；删除不走 `trash_batch`（它有 remove_file）。
+//! - **共享 wallpapers 表**：`is_external = 1` 只标记来源；删除链路现已统一，
+//!   监听壁纸也先软删进应用回收站。
 //! - **单一入口**：进入夹 / 手动刷新 / 后台轮询都调 `sync_folder`，
 //!   靠 per-folder 互斥 + `viewRequestSeq`（前端）避免并发与串台。
 //! - **失效清理复用 `purge_watched_folder`**：P4 目录失效与 P6 删除链路共用，
@@ -24,10 +24,7 @@ use sea_orm::{
     EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
 };
 use serde::Serialize;
-use tauri::{Emitter, Manager};
 
-use crate::context::unified_manager::ReconcileScope;
-use crate::context::AppContext;
 use crate::entities::{
     collection, collection_wallpaper, monitor_config, wallpaper, wallpaper_tag, watched_folder,
 };
@@ -37,16 +34,20 @@ use crate::utils::time::now_str;
 /// 目录失效时上抛给前端的可识别错误（toast + activeId=0 + 刷新 collections）。
 pub const ERR_PATH_INVALID: &str = "WATCHED_PATH_INVALID";
 
-/// 监听目录变化事件：前端据此刷新 collections / 强制 activeId=0。
-pub const EVENT_WATCHED_CHANGED: &str = "watched-folders-changed";
+/// 新增视频的抽帧源：前端拿到后立刻按 id 回写缩略图，无需二次查库。
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoThumbSource {
+    pub id: i32,
+    pub file_path: String,
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SyncReport {
     pub added: usize,
     pub updated: usize,
     pub removed: usize,
-    /// 本次新增的视频 id，前端进夹/刷新时据此补抽帧（后台扫描不抽帧）
-    pub new_video_ids: Vec<i32>,
+    /// 本次新增的视频（id + 源文件路径），供首次入库时前端抽帧
+    pub new_videos: Vec<VideoThumbSource>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,26 +64,11 @@ pub struct WatchedFolderView {
     pub last_scan_at: Option<String>,
 }
 
-/// 展示用路径：Windows 的 canonicalize 会带 `\\?\` 前缀，
-/// 对 Shell API 不合法且对用户无意义；DB 里仍保留 canonical 形式供 scope 校验。
-pub fn display_path(path: &str) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{}", rest);
-        }
-        if let Some(rest) = path.strip_prefix(r"\\?\") {
-            return rest.to_string();
-        }
-    }
-    path.to_string()
-}
-
 impl From<watched_folder::Model> for WatchedFolderView {
     fn from(m: watched_folder::Model) -> Self {
         Self {
             id: m.id,
-            path: display_path(&m.path),
+            path: crate::platform::display_path(&m.path),
             name: m.name,
             collection_id: m.collection_id,
             valid: m.valid,
@@ -94,20 +80,11 @@ impl From<watched_folder::Model> for WatchedFolderView {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct DeleteWatchedResult {
-    pub deleted: usize,
-    /// 逐条失败的错误摘要（文件名 + 原因）
-    pub errors: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct AddWatchedFolderResult {
     pub folder_id: i32,
     pub collection_id: i32,
     /// 目录名，前端据此弹「手动更名」提示
     pub collection_name: String,
-    /// 首次入库耗时（毫秒），前端在更名弹窗展示
-    pub elapsed_ms: u64,
     /// 首次入库的图片 / 视频数量（前端展示）
     pub image_count: usize,
     pub video_count: usize,
@@ -126,34 +103,6 @@ pub fn canonicalize_dir(path: &str) -> Result<String> {
         bail!("监听路径不是目录: {path}");
     }
     Ok(canonical.to_string_lossy().to_string())
-}
-
-/// 授权 WebView 读取该目录（asset://）。scope 是进程内存态，重启必须重放。
-pub fn grant_asset_scope(app: &tauri::AppHandle, path: &str) -> Result<()> {
-    let scope = app.asset_protocol_scope();
-    scope
-        .allow_directory(path, true)
-        .with_context(|| format!("授权 asset scope 失败: {path}"))?;
-    // 自检：allow 成功不代表 pattern 真的能匹配（路径大小写/短名差异）。
-    if !scope.is_allowed(path) {
-        bail!("asset scope 自检失败: {path}");
-    }
-    Ok(())
-}
-
-/// 启动编排调用：把 DB 中所有有效监听目录重新授权，并逐条自检。
-pub async fn restore_asset_scopes(app: &tauri::AppHandle, db: &DatabaseConnection) -> Result<()> {
-    let paths = watched_folder::Entity::find()
-        .filter(watched_folder::Column::Valid.eq(1))
-        .all(db)
-        .await?;
-    for folder in paths {
-        if let Err(e) = grant_asset_scope(app, &folder.path) {
-            // 单个目录失败不该阻断启动：失效目录会在存活探测里被标记。
-            log::warn!("[Watched] 恢复 asset scope 失败 {}: {e:#}", folder.path);
-        }
-    }
-    Ok(())
 }
 
 // ==================== 查询 ====================
@@ -182,17 +131,12 @@ async fn find_by_collection(
 ///
 /// `path` 为 unique key：有效状态下重复选择直接拒绝；失效状态下复用同一行、
 /// 重新建夹、重新开启扫描。路径失效记录本身从不自动删除。
-pub async fn create_or_reactivate(ctx: &AppContext, path: &str) -> Result<AddWatchedFolderResult> {
-    let started = std::time::Instant::now();
-    let canonical = canonicalize_dir(path)?;
-    // 授权放在任何写库之前：scope 失败时不能留下「夹已建、folder 行 valid=1
-    // 但前端报错」的半截状态。移除监听也不再 forbid（见 remove_folder），
-    // 因此同一路径重新添加不会撞上 forbidden_patterns 残留。
-    grant_asset_scope(&ctx.app_handle, &canonical)?;
-    let db = &ctx.db;
-
+pub async fn create_folder(
+    db: &DatabaseConnection,
+    canonical: &str,
+) -> Result<AddWatchedFolderResult> {
     let existing = watched_folder::Entity::find()
-        .filter(watched_folder::Column::Path.eq(canonical.clone()))
+        .filter(watched_folder::Column::Path.eq(canonical.to_string()))
         .one(db)
         .await?;
 
@@ -202,7 +146,7 @@ pub async fn create_or_reactivate(ctx: &AppContext, path: &str) -> Result<AddWat
         }
     }
 
-    let name = Path::new(&canonical)
+    let name = Path::new(canonical)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("Watched")
@@ -221,7 +165,7 @@ pub async fn create_or_reactivate(ctx: &AppContext, path: &str) -> Result<AddWat
         }
         None => {
             watched_folder::ActiveModel {
-                path: Set(canonical.clone()),
+                path: Set(canonical.to_string()),
                 name: Set(name.clone()),
                 collection_id: Set(Some(collection.id)),
                 valid: Set(1),
@@ -232,17 +176,13 @@ pub async fn create_or_reactivate(ctx: &AppContext, path: &str) -> Result<AddWat
         }
     };
 
-    let report = sync_folder(ctx, folder.id).await?;
-    emit_changed(&ctx.app_handle, None);
-
     Ok(AddWatchedFolderResult {
         folder_id: folder.id,
         collection_id: collection.id,
         collection_name: name,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        image_count: report.added.saturating_sub(report.new_video_ids.len()),
-        video_count: report.new_video_ids.len(),
-        report,
+        image_count: 0, // application 层 sync 后回填
+        video_count: 0,
+        report: SyncReport::default(),
     })
 }
 
@@ -270,42 +210,34 @@ pub async fn create_watched_collection(
     .await?)
 }
 
-/// 用户手动移除监听：清库 + 删夹 + 删记录 + 撤销授权（不碰源文件）。
-pub async fn remove_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
+/// 用户手动移除监听：清库 + 删夹 + 删记录（不碰源文件）。
+/// 不撤销 asset scope：forbidden_patterns 优先级高且不可覆盖，
+/// 重选同一路径会永久自检失败；DB 记录已删，启动重放只授权有效路径。
+pub async fn remove_folder(db: &DatabaseConnection, folder_id: i32) -> Result<Vec<PathBuf>> {
     let folder = watched_folder::Entity::find_by_id(folder_id)
-        .one(&ctx.db)
+        .one(db)
         .await?
         .ok_or_else(|| anyhow!("监听目录不存在: {folder_id}"))?;
-
-    purge_watched_folder(ctx, &folder, true).await?;
-    // 刻意不调用 forbid_directory：Tauri 的 forbidden_patterns 优先于
-    // allowed_patterns，且 allow_directory 不会把它清掉。移除后重选同一路径
-    // 会让 is_allowed 自检永久失败（重启才恢复，因为 scope 是内存态）。
-    // DB 记录已删，启动重放只会授权有效路径，无需显式撤销。
-    emit_changed(&ctx.app_handle, folder.collection_id);
-    Ok(())
+    purge_watched_folder(db, &folder, true).await
 }
 
 /// 路径失效：清空该夹全部 wallpaper 记录与缩略图、删除收藏夹，
 /// 只保留 `valid = 0` 的监听路径行。恢复唯一入口是 opener 重选。
-pub async fn invalidate_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
+pub async fn invalidate_folder(db: &DatabaseConnection, folder_id: i32) -> Result<Vec<PathBuf>> {
     let folder = watched_folder::Entity::find_by_id(folder_id)
-        .one(&ctx.db)
+        .one(db)
         .await?
         .ok_or_else(|| anyhow!("监听目录不存在: {folder_id}"))?;
-    purge_watched_folder(ctx, &folder, false).await?;
-    emit_changed(&ctx.app_handle, folder.collection_id);
-    Ok(())
+    purge_watched_folder(db, &folder, false).await
 }
 
 /// P4 / P6 共用的批量清理：事务内按 id 精确清引用与记录，事务外删文件、
 /// reconcile(All) 派发全部屏、emit 通知前端（activeId=0 + 刷新 collections）。
 pub async fn purge_watched_folder(
-    ctx: &AppContext,
+    db: &DatabaseConnection,
     folder: &watched_folder::Model,
     delete_folder_row: bool,
-) -> Result<()> {
-    let db = &ctx.db;
+) -> Result<Vec<PathBuf>> {
     let txn = db.begin().await?;
 
     let wallpapers = wallpaper::Entity::find()
@@ -373,40 +305,7 @@ pub async fn purge_watched_folder(
     }
 
     txn.commit().await?;
-
-    for path in thumb_paths {
-        if let Err(e) = std::fs::remove_file(&path) {
-            log::warn!("[Watched] 清理缩略图失败 {:?}: {}", path, e);
-        }
-    }
-
-    // 引用清空后必须让桌面立刻切走，不能只改 DB。
-    let mut guard = ctx.unified_manager.lock().await;
-    if let Err(e) = guard.reconcile(ReconcileScope::All).await {
-        log::warn!("[Watched] 失效清理 reconcile 失败: {e}");
-    }
-    guard.notify_config_refreshed();
-    drop(guard);
-
-    Ok(())
-}
-
-/// `invalidated_collection_id` 非空表示这个夹刚被删（失效/移除），
-/// 前端据此在 activeId 正指向它时强制回本地壁纸栏，避免指向不存在的夹。
-#[derive(Clone, Serialize)]
-struct WatchedChangedPayload {
-    invalidated_collection_id: Option<i32>,
-}
-
-fn emit_changed(app: &tauri::AppHandle, invalidated_collection_id: Option<i32>) {
-    if let Err(e) = app.emit(
-        EVENT_WATCHED_CHANGED,
-        WatchedChangedPayload {
-            invalidated_collection_id,
-        },
-    ) {
-        log::warn!("[Watched] emit 失败: {e}");
-    }
+    Ok(thumb_paths) // 文件删除与 reconcile 由 application 层处理
 }
 
 // ==================== 同步核心（P2） ====================
@@ -419,15 +318,12 @@ struct SyncGuard<'a> {
 }
 
 impl<'a> SyncGuard<'a> {
-    fn acquire(ctx: &'a AppContext, id: i32) -> Option<Self> {
-        let mut set = ctx.watched_syncing.lock().unwrap();
-        if !set.insert(id) {
+    fn acquire(set: &'a std::sync::Mutex<HashSet<i32>>, id: i32) -> Option<Self> {
+        let mut guard = set.lock().unwrap();
+        if !guard.insert(id) {
             return None;
         }
-        Some(Self {
-            set: &ctx.watched_syncing,
-            id,
-        })
+        Some(Self { set, id })
     }
 }
 
@@ -539,13 +435,17 @@ fn plan_sync(entries: Vec<FileEntry>, existing: Vec<wallpaper::Model>) -> SyncPl
 
 /// 幂等扫描。严格同步口径只针对 `watched_folder_id = ?` 的 active 行；
 /// 本地导入壁纸与项目回收站完全不参与。
-pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport> {
-    let Some(_guard) = SyncGuard::acquire(ctx, folder_id) else {
+pub async fn sync_folder(
+    db: &DatabaseConnection,
+    syncing: &std::sync::Mutex<HashSet<i32>>,
+    thumbnails_dir: &Path,
+    folder_id: i32,
+) -> Result<SyncReport> {
+    let Some(_guard) = SyncGuard::acquire(syncing, folder_id) else {
         log::debug!("[Watched] folder {folder_id} 正在同步，跳过本次触发");
         return Ok(SyncReport::default());
     };
 
-    let db = &ctx.db;
     let folder = watched_folder::Entity::find_by_id(folder_id)
         .one(db)
         .await?
@@ -555,7 +455,8 @@ pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport>
         return Err(anyhow!(ERR_PATH_INVALID));
     }
     if !Path::new(&folder.path).is_dir() {
-        invalidate_folder(ctx, folder_id).await?;
+        // 不在这里清理：失效的副作用（reconcile / emit / 删缩略图）属于
+        // application 层。上抛同一个 ERR_PATH_INVALID，由调用方统一处理。
         return Err(anyhow!(ERR_PATH_INVALID));
     }
 
@@ -579,7 +480,7 @@ pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport>
         added: plan.new_files.len(),
         updated: plan.changed.len(),
         removed: plan.removed.len(),
-        new_video_ids: Vec::new(),
+        new_videos: Vec::new(),
     };
     // 两阶段写入：阶段 1 只做 DB（短事务，尽快释放唯一连接），
     // 阶段 2 在事务外并发生成缩略图，阶段 3 短事务回写 thumb_path。
@@ -594,7 +495,10 @@ pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport>
         let model = insert_watched_wallpaper(&txn, folder_id, entry).await?;
         append_to_collection(&txn, cid, model.id).await?;
         if entry.file_type == "video" {
-            report.new_video_ids.push(model.id);
+            report.new_videos.push(VideoThumbSource {
+                id: model.id,
+                file_path: entry.path.clone(),
+            });
         } else {
             thumb_jobs.push((model.id, entry.clone()));
         }
@@ -631,7 +535,7 @@ pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport>
     if !thumb_jobs.is_empty() {
         let results: Vec<(i32, Result<PathBuf>)> = stream::iter(thumb_jobs)
             .map(|(id, entry)| async move {
-                let result = generate_thumbnail_file(ctx, id, &entry).await;
+                let result = generate_thumbnail_file(thumbnails_dir, id, &entry).await;
                 (id, result)
             })
             .buffer_unordered(crate::utils::concurrency::import_concurrency())
@@ -661,10 +565,6 @@ pub async fn sync_folder(ctx: &AppContext, folder_id: i32) -> Result<SyncReport>
             log::warn!("[Watched] 清理缩略图失败 {thumb}: {e}");
         }
     }
-    if report.removed > 0 {
-        reconcile_after_change(ctx).await;
-    }
-
     Ok(report)
 }
 
@@ -700,12 +600,11 @@ async fn insert_watched_wallpaper<C: ConnectionTrait>(
 /// `image::open → thumbnail → WebP save` 是同步 CPU 密集操作，必须放进
 /// blocking 线程池，否则一次拷入大量图片会独占 tokio worker 数秒。
 async fn generate_thumbnail_file(
-    ctx: &AppContext,
+    thumbnails_dir: &Path,
     wallpaper_id: i32,
     entry: &FileEntry,
 ) -> Result<PathBuf> {
-    let dir = ctx.app_handle.path().app_data_dir()?.join("thumbnails");
-    let thumb_path = wallpaper_service::thumbnail_path_for_id(&dir, wallpaper_id);
+    let thumb_path = wallpaper_service::thumbnail_path_for_id(thumbnails_dir, wallpaper_id);
     let source = PathBuf::from(&entry.path);
     let target = thumb_path.clone();
 
@@ -784,37 +683,6 @@ async fn delete_watched_row<C: ConnectionTrait>(txn: &C, model: &wallpaper::Mode
     Ok(())
 }
 
-/// P6 单条删除入口：独立事务 + 缩略图清理 + 一次联动。
-pub async fn hard_delete_watched_wallpaper(
-    ctx: &AppContext,
-    model: &wallpaper::Model,
-    do_reconcile: bool,
-) -> Result<()> {
-    let txn = ctx.db.begin().await?;
-    delete_watched_row(&txn, model).await?;
-    txn.commit().await?;
-
-    if let Some(thumb) = model.thumb_path.as_ref() {
-        if let Err(e) = std::fs::remove_file(thumb) {
-            log::warn!("[Watched] 清理缩略图失败 {thumb}: {e}");
-        }
-    }
-
-    if do_reconcile {
-        reconcile_after_change(ctx).await;
-    }
-    Ok(())
-}
-
-/// 监听链路改动 monitor 引用后的统一收尾：一次 reconcile 覆盖所有屏。
-async fn reconcile_after_change(ctx: &AppContext) {
-    let mut guard = ctx.unified_manager.lock().await;
-    if let Err(e) = guard.reconcile(ReconcileScope::All).await {
-        log::warn!("[Watched] 删除联动 reconcile 失败: {e}");
-    }
-    guard.notify_config_refreshed();
-}
-
 // ==================== 源文件移出（P6 链路 / P7 Windows 实现） ====================
 
 /// 把监听目录里的源文件移入回收站的统一 port（异步，Windows 侧内部 spawn_blocking）。
@@ -825,9 +693,8 @@ async fn reconcile_after_change(ctx: &AppContext) {
 ///
 /// 应用**不负责**从系统回收站还原；用户手动还原后由扫描当新增重新收录。
 #[cfg(not(target_os = "windows"))]
-pub async fn recycle_source_file(ctx: &AppContext, path: &Path) -> Result<()> {
-    let trash_dir = ctx.app_handle.path().app_data_dir()?.join("watched-trash");
-    std::fs::create_dir_all(&trash_dir)?;
+pub async fn recycle_source_file(trash_dir: &Path, path: &Path) -> Result<()> {
+    std::fs::create_dir_all(trash_dir)?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -838,7 +705,7 @@ pub async fn recycle_source_file(ctx: &AppContext, path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub async fn recycle_source_file(_ctx: &AppContext, path: &Path) -> Result<()> {
+pub async fn recycle_source_file(_trash_dir: &Path, path: &Path) -> Result<()> {
     let path = path.to_path_buf();
     // SHFileOperationW 会等待 Shell 响应，不能占着 tokio worker。
     tauri::async_runtime::spawn_blocking(move || {
@@ -849,63 +716,7 @@ pub async fn recycle_source_file(_ctx: &AppContext, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 监听壁纸删除：先移出源文件，成功才硬删 DB；失败跳过该条，
-/// 避免「文件还在但记录没了」导致下次扫描把它当新增复活。
-/// 批量逐条处理，不用整批事务。
-pub async fn delete_watched_wallpapers(
-    ctx: &AppContext,
-    ids: Vec<i32>,
-) -> Result<DeleteWatchedResult> {
-    let mut deleted = 0usize;
-    let mut errors: Vec<String> = Vec::new();
-    for id in ids {
-        let Some(model) = wallpaper::Entity::find_by_id(id).one(&ctx.db).await? else {
-            continue;
-        };
-        if model.is_external != 1 {
-            bail!("只能删除监听壁纸: {id}");
-        }
-        match recycle_source_file(ctx, Path::new(&model.file_path)).await {
-            Ok(()) => {}
-            Err(e) => {
-                let name = model.name.chars().take(60).collect::<String>();
-                let message = format!("{name}: {e:#}");
-                log::warn!("[Watched] 跳过删除 #{}: {message}", id);
-                errors.push(message);
-                continue;
-            }
-        }
-        if let Err(e) = hard_delete_watched_wallpaper(ctx, &model, true).await {
-            let message = format!("{}: 清理记录失败 {e:#}", model.name);
-            log::warn!("[Watched] {message}");
-            errors.push(message);
-            continue;
-        }
-        deleted += 1;
-    }
-    Ok(DeleteWatchedResult { deleted, errors })
-}
-
 // ==================== P3 触发源（每目录独立 task） ====================
-
-/// 单个目录的后台一轮：存活探测 + diff 同步。由 `WatchedFolderTask` 调用。
-pub async fn probe_and_sync_one(ctx: &AppContext, folder_id: i32) -> Result<SyncReport> {
-    let Some(folder) = watched_folder::Entity::find_by_id(folder_id)
-        .one(&ctx.db)
-        .await?
-    else {
-        return Ok(SyncReport::default());
-    };
-    if folder.valid == 0 || folder.enabled == 0 {
-        return Ok(SyncReport::default());
-    }
-    if !Path::new(&folder.path).is_dir() {
-        log::warn!("[Watched] 目录失效，清库删夹: {}", folder.path);
-        invalidate_folder(ctx, folder.id).await?;
-        return Ok(SyncReport::default());
-    }
-    sync_folder(ctx, folder.id).await
-}
 
 /// 开启 / 关闭某个目录的后台扫描：只写 DB，是否起 task 由命令层管。
 pub async fn set_enabled(db: &DatabaseConnection, id: i32, enabled: bool) -> Result<()> {
@@ -934,14 +745,19 @@ pub async fn set_interval(db: &DatabaseConnection, id: i32, interval_ms: i64) ->
 
 /// 前端进入夹 / 手动刷新：按 collection_id 找到监听目录，强制同步。
 /// 路径失效会把 ERR_PATH_INVALID 上抛，由前端 toast + activeId=0。
-pub async fn sync_by_collection(ctx: &AppContext, collection_id: i32) -> Result<SyncReport> {
-    let Some(folder) = find_by_collection(&ctx.db, collection_id).await? else {
+pub async fn sync_by_collection(
+    db: &DatabaseConnection,
+    syncing: &std::sync::Mutex<HashSet<i32>>,
+    thumbnails_dir: &Path,
+    collection_id: i32,
+) -> Result<SyncReport> {
+    let Some(folder) = find_by_collection(db, collection_id).await? else {
         return Ok(SyncReport::default());
     };
     if folder.valid == 0 {
         return Err(anyhow!(ERR_PATH_INVALID));
     }
-    sync_folder(ctx, folder.id).await
+    sync_folder(db, syncing, thumbnails_dir, folder.id).await
 }
 
 #[cfg(test)]

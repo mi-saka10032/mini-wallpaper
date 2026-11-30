@@ -57,22 +57,18 @@ const ID_SCENE_EMPTY: &str = "tray_scene_empty";
 // ==================== 公共入口 ====================
 
 /// 注册托盘图标与初始菜单；`setup::init` 中 `register_runtime_state` 已先执行，DB 可用。
-pub fn register_tray(app: &tauri::App) -> tauri::Result<()> {
+pub async fn register_tray(app: &tauri::AppHandle) -> anyhow::Result<()> {
     let icon = app
         .default_window_icon()
-        .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".into()))?
+        .ok_or_else(|| anyhow::anyhow!("default window icon not found"))?
         .clone();
 
     let ctx = app.state::<Arc<AppContext>>();
-    let rows = tauri::async_runtime::block_on(async {
-        scene_service::get_all(&ctx.inner().db)
-            .await
-            .unwrap_or_default()
-    });
+    let rows = scene_service::get_all(&ctx.inner().db)
+        .await
+        .unwrap_or_default();
     let summaries = application::scene::list_scenes_from_db(rows);
-    // build_tray_menu 收 AppHandle；App 与 AppHandle 都实现 Manager，这里取一次 handle。
-    let handle = app.handle();
-    let tray_menu = build_tray_menu(&handle, &summaries)?;
+    let tray_menu = build_tray_menu(app, &summaries)?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)

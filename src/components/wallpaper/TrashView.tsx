@@ -259,6 +259,11 @@ const TrashView: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
+      {/* 来源差异提示：彻底删除时物理文件去向不同 */}
+      <div className="shrink-0 border-b border-border/40 bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground">
+        {t("trash.sourceHint")}
+      </div>
+
       {/* 工具栏 */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/50 px-4">
         <Trash2 className="size-4 text-muted-foreground" />

@@ -82,8 +82,7 @@ const App: React.FC = () => {
   useWebGuard();
   useAccentColor(); // 初始化主题色（启动时应用持久化的 accent color）
   useStartupUpdateCheck(); // 启动后台静默检查更新（最新/失败均无提示）
-  const importing =
-    useWallpaperStore((s) => s.loading) || useWallpaperStore((s) => s.watchedImporting);
+  const importing = useWallpaperStore((s) => s.loading || s.watchedImporting);
   const language = useSettingStore((s) => s.settings[SETTING_KEYS.LANGUAGE]);
   const applyFavoriteChange = useFavoritesStore((s) => s.applyChange);
 

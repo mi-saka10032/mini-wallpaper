@@ -3,7 +3,6 @@ import type {
   AddWatchedFolderResult,
   SetWatchedEnabledReq,
   SetWatchedIntervalReq,
-  DeleteWatchedResult,
   WatchedFolderView,
   WatchedSyncReport,
 } from "./config";
@@ -32,10 +31,6 @@ export function syncWatchedFolder(collectionId: number): Promise<WatchedSyncRepo
 /** 切视图时通知后端暂停该夹的后台 diff；fire-and-forget，失败不影响 UI */
 export function setActiveView(activeId: number): void {
   void invoke(COMMANDS.SET_ACTIVE_VIEW, { activeId }, { silent: true }).catch(() => {});
-}
-
-export function deleteWatchedWallpapers(ids: number[]): Promise<DeleteWatchedResult> {
-  return invoke(COMMANDS.DELETE_WATCHED_WALLPAPERS, { ids });
 }
 
 /** 开启 / 关闭某个目录的后台定时扫描；不触发扫描 */

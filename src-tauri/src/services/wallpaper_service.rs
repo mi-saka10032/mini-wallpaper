@@ -71,31 +71,17 @@ pub async fn increment_play_count<C: ConnectionTrait>(db: &C, wallpaper_id: i32)
     Ok(())
 }
 
-/// 本地壁纸条件：`deleted_at IS NULL AND is_external = 0`
+/// 正常壁纸视图：仅排除回收站，不区分来源（本地导入 / 外部监听）。
 ///
-/// 目录监听引入后 wallpapers 表同时承载两类互斥来源。主网格、标签计数、
-/// 智能收藏夹、场景快照等一切「本地壁纸库」链路都必须复用本条件，
-/// 禁止在各 service 里手写 `is_external` 字面条件；按 id 的精确查询
-/// （恢复 / 彻底删除 / 保存缩略图）不需要过滤。
-pub fn local_only() -> Condition {
-    Condition::all()
-        .add(wallpaper::Column::DeletedAt.is_null())
-        .add(wallpaper::Column::IsExternal.eq(0))
-}
-
-/// 默认视图：仅正常壁纸（不含回收站、不含外部监听）
-///
-/// 主网格、标签计数、智能夹、场景快照等「本地壁纸库」链路都应使用它。
+/// 全应用统一口径：主网格、收藏夹成员、智能夹、场景快照都用本函数。
+/// 唯一例外是回收站视图 `trashed()`。
 pub fn active() -> Select<wallpaper::Entity> {
-    wallpaper::Entity::find().filter(local_only())
+    wallpaper::Entity::find().filter(not_deleted())
 }
 
-/// 未删除视图（含外部监听，仅排除回收站）
-///
-/// 只供按收藏夹 id 精确取成员的场景使用：监听夹成员是 external，
-/// 若走 active() 会被 local_only() 全部滤掉。普通夹仍走 active()。
+/// `active()` 的别名，语义更直白；共存的调用方逐步迁移。
 pub fn undeleted() -> Select<wallpaper::Entity> {
-    wallpaper::Entity::find().filter(not_deleted())
+    active()
 }
 
 /// 回收站视图：仅已移入回收站的壁纸
@@ -134,9 +120,8 @@ pub async fn get_by_id(db: &DatabaseConnection, id: i32) -> Result<Option<wallpa
 
 /// 根据 ID 获取单个可显示壁纸（仅排除回收站）
 ///
-/// 不能走 `active()`：它带 `local_only()`，会把 `is_external = 1` 的监听壁纸
-/// 一并滤掉，导致 `get_wallpaper` / `refreshByIds` 取不到监听壁纸，
-/// 前端补抽的视频缩略图保存成功却刷新不回来。来源隔离由列表查询负责。
+/// 统一走 `undeleted()`（等价于 `active()`）：只排除回收站，不区分来源。
+/// `get_wallpaper` / `refreshByIds` 对本地与监听壁纸一视同仁。
 pub async fn get_active_by_id<C: sea_orm::ConnectionTrait>(
     db: &C,
     id: i32,
@@ -643,12 +628,11 @@ pub async fn trash_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64> 
 
     for id in &ids {
         // 仅处理存在且尚未在回收站中的壁纸
-        let model = wallpaper::Entity::find_by_id(*id)
+        let Some(model) = wallpaper::Entity::find_by_id(*id)
             .one(&txn)
             .await
-            .context("Failed to query wallpaper")?;
-
-        let Some(model) = model else {
+            .context("Failed to query wallpaper")?
+        else {
             warn!("[Trash] Wallpaper not found: {}", id);
             continue;
         };
@@ -764,12 +748,11 @@ pub async fn restore_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64
     let mut restored_count = 0u64;
 
     for id in &ids {
-        let model = wallpaper::Entity::find_by_id(*id)
+        let Some(model) = wallpaper::Entity::find_by_id(*id)
             .one(&txn)
             .await
-            .context("Failed to query wallpaper")?;
-
-        let Some(model) = model else {
+            .context("Failed to query wallpaper")?
+        else {
             warn!("[Restore] Wallpaper not found: {}", id);
             continue;
         };
@@ -831,13 +814,12 @@ pub async fn restore_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64
 
 /// 彻底删除壁纸（事务保护 DB 操作，文件删除在事务提交后执行）
 ///
-/// 真正清理数据库记录、关联表与磁盘文件，不可恢复。
-/// 由「彻底删除」「清空回收站」「过期自动清理」三处调用。
+/// 只删除数据库记录与关联表；文件去向由 `application::trash::purge_batch` 按来源分流。
+/// 这是「彻底删除」链路的 DB 阶段，不要单独调用。
 pub async fn delete_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64> {
     use sea_orm::TransactionTrait;
 
-    // 第一阶段：在事务内完成所有 DB 操作，同时收集待删除的文件路径
-    let mut files_to_delete: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    // DB 操作（文件去向由 trash_purge::purge_batch 按来源分流处理）
     let mut deleted_count = 0u64;
     let mut affected_collections: std::collections::HashSet<i32> = std::collections::HashSet::new();
 
@@ -845,20 +827,14 @@ pub async fn delete_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64>
 
     for id in &ids {
         // 1. 查找数据库记录
-        let model = wallpaper::Entity::find_by_id(*id)
+        let Some(_model) = wallpaper::Entity::find_by_id(*id)
             .one(&txn)
             .await
-            .context("Failed to query wallpaper")?;
-
-        let Some(model) = model else {
+            .context("Failed to query wallpaper")?
+        else {
             warn!("[Delete] Wallpaper not found: {}", id);
             continue;
         };
-
-        // 收集文件路径，事务提交后再删除
-        let file_path = PathBuf::from(&model.file_path);
-        let thumb_path = model.thumb_path.as_ref().map(PathBuf::from);
-        files_to_delete.push((file_path, thumb_path));
 
         // 2. 清理关联表：collection_wallpapers 中引用该壁纸的记录
         let rows = collection_wallpaper::Entity::find()
@@ -911,75 +887,8 @@ pub async fn delete_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64>
 
     txn.commit().await?;
 
-    // 第二阶段：事务提交成功后，删除物理文件（best-effort，失败仅打印警告）
-    for (file_path, thumb_path) in &files_to_delete {
-        if file_path.exists() {
-            if let Err(e) = std::fs::remove_file(file_path) {
-                warn!("[Delete] Failed to remove file {:?}: {}", file_path, e);
-            }
-        }
-        if let Some(ref tp) = thumb_path {
-            if tp.exists() {
-                if let Err(e) = std::fs::remove_file(tp) {
-                    warn!("[Delete] Failed to remove thumbnail {:?}: {}", tp, e);
-                }
-            }
-        }
-    }
-
     info!("[Delete] {} wallpapers permanently deleted", deleted_count);
     Ok(deleted_count)
-}
-
-/// 清空回收站：彻底删除回收站内的全部壁纸
-pub async fn empty_trash(db: &DatabaseConnection) -> Result<u64> {
-    let ids: Vec<i32> = trashed()
-        .all(db)
-        .await
-        .context("Failed to list trashed wallpapers")?
-        .into_iter()
-        .map(|w| w.id)
-        .collect();
-
-    if ids.is_empty() {
-        return Ok(0);
-    }
-
-    delete_batch(db, ids).await
-}
-
-/// 清理超过保留期的回收站壁纸
-///
-/// `retention_days` 为保留天数；移入时间早于 `now - retention_days` 的记录
-/// 会被彻底删除。由应用启动时的一次性扫描调用，不引入常驻定时任务。
-pub async fn purge_expired(db: &DatabaseConnection, retention_days: i64) -> Result<u64> {
-    if retention_days <= 0 {
-        return Ok(0);
-    }
-
-    let cutoff = chrono::Local::now() - chrono::Duration::days(retention_days);
-    let cutoff_str = cutoff.format("%Y-%m-%d %H:%M:%S").to_string();
-
-    // deleted_at 为 `%Y-%m-%d %H:%M:%S` 定长格式，字典序与时间序一致，可直接比较
-    let ids: Vec<i32> = trashed()
-        .filter(wallpaper::Column::DeletedAt.lt(cutoff_str.clone()))
-        .all(db)
-        .await
-        .context("Failed to list expired trashed wallpapers")?
-        .into_iter()
-        .map(|w| w.id)
-        .collect();
-
-    if ids.is_empty() {
-        return Ok(0);
-    }
-
-    info!(
-        "[Trash] Purging {} wallpapers older than {}",
-        ids.len(),
-        cutoff_str
-    );
-    delete_batch(db, ids).await
 }
 
 #[cfg(test)]
@@ -1144,17 +1053,16 @@ mod tests {
         assert_eq!(row.source_key, None);
     }
 
-    /// 两类壁纸同表但视图隔离：active() 只返回本地导入，
-    /// not_deleted() 保留原义（供按 id 的精确操作使用）。
+    /// 来源不再隔离：active() / undeleted() 都包含外部监听壁纸。
     #[tokio::test]
-    async fn local_only_excludes_external_wallpapers() {
-        use super::{active, not_deleted};
+    async fn active_includes_external_wallpapers() {
+        use super::{active, undeleted};
 
         let root = TempDir::new();
         let db = test_db(&root).await;
         let local = insert_wallpaper(&db, "local").await;
 
-        wallpaper::ActiveModel {
+        let external = wallpaper::ActiveModel {
             name: Set("external".to_string()),
             r#type: Set("image".to_string()),
             file_path: Set("/external/pic.png".to_string()),
@@ -1168,15 +1076,11 @@ mod tests {
         .unwrap();
 
         let list = active().all(&db).await.unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, local.id);
-
-        let without_source_filter = wallpaper::Entity::find()
-            .filter(not_deleted())
-            .all(&db)
-            .await
-            .unwrap();
-        assert_eq!(without_source_filter.len(), 2);
+        assert_eq!(list.len(), 2);
+        let undeleted_list = undeleted().all(&db).await.unwrap();
+        assert_eq!(undeleted_list.len(), 2);
+        assert!(list.iter().any(|w| w.id == local.id));
+        assert!(list.iter().any(|w| w.id == external.id));
     }
 
     /// 按 id 取单条必须能看到监听壁纸，否则前端补抽的视频封面保存成功却

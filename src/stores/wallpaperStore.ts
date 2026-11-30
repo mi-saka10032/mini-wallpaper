@@ -15,12 +15,7 @@ import {
 import { batchExtractVideoThumbnails } from "@/lib/videoThumbnail";
 import { publishCommandSignals, publish, Signal } from "@/stores/pubsubStore";
 import { useCollectionStore } from "@/stores/collectionStore";
-import {
-  deleteWatchedWallpapers,
-  setActiveView,
-  syncWatchedFolder,
-  WATCHED_PATH_INVALID,
-} from "@/api/watchedFolder";
+import { setActiveView, syncWatchedFolder, WATCHED_PATH_INVALID } from "@/api/watchedFolder";
 import { toast } from "@/components/ui/toast";
 
 // 从 config 中 re-export Wallpaper 类型，方便外部使用
@@ -40,7 +35,6 @@ interface WallpaperState {
   activeId: number;
   /** 当前视图的壁纸列表 */
   viewWallpapers: Wallpaper[];
-  viewSwitching: boolean;
   /** 新增监听目录首次入库中的全局遮罩；与壁纸导入的 loading 区分 */
   watchedImporting: boolean;
   /** 当前视图是否为监听夹的同步加载（只有它需要全屏遮罩） */
@@ -111,12 +105,16 @@ const videoThumbInFlight = new Set<number>();
  * 因为 refresh 规则要求抽帧完成后**再整体 fetch 一遍**取带封面的列表。
  * 抽帧失败的视频不标记，下次 refresh 检测到 thumb_path 仍为空会自然重试。
  */
-async function generateVideoThumbnails(
-  candidates: Wallpaper[],
+export async function generateVideoThumbnails(
+  candidates: Array<
+    Pick<Wallpaper, "id" | "file_path"> & Partial<Pick<Wallpaper, "type" | "thumb_path">>
+  >,
   refreshByIds?: (ids: number[]) => Promise<void>,
+  // 首次入库已经确定是视频且无封面，跳过 Wallpaper 的 type/thumb_path 过滤
+  knownVideos = false,
 ) {
   const videoItems = candidates
-    .filter((w) => w.type === "video" && !videoThumbInFlight.has(w.id))
+    .filter((w) => (knownVideos || w.type === "video") && !videoThumbInFlight.has(w.id))
     .map((w) => ({ wallpaperId: w.id, filePath: w.file_path }));
 
   if (videoItems.length === 0) return;
@@ -213,7 +211,6 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
   supportedExtensions: [],
   activeId: 0,
   viewWallpapers: [],
-  viewSwitching: false,
   watchedImporting: false,
   viewLoadingReason: null,
 
@@ -240,17 +237,15 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
     set((state) =>
       state.activeId === 0 ? { wallpapers: list, viewWallpapers: list } : { wallpapers: list },
     );
-    // 启动 / 数据失效时同样只补漏「空封面」的视频，判定口径与 refresh 一致；
-    // 局部刷新即可，这里不是 refresh 链路，不做第二次全量 fetch。
-    const missing = list.filter((w) => w.type === "video" && !w.thumb_path);
-    void generateVideoThumbnails(missing, get().refreshByIds).catch(() => {});
+    // 视频抽帧只在两个入口：本地导入后立刻抽、进监听夹时双 fetch 补漏。
+    // 这里不再补漏——监听写入刻意不抽帧，若在此触发会让新增目录瞬间卡 UI。
   },
 
   setActiveId: async (id: number) => {
     if (get().activeId === id) return;
     // 通知后端暂停该夹的后台 diff（fire-and-forget，失败不影响 UI）
     setActiveView(id);
-    set({ activeId: id, viewSwitching: true });
+    set({ activeId: id });
     await get().refreshView();
   },
 
@@ -280,7 +275,6 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
     if (isWatchedView) set({ viewLoadingReason: "watched" });
 
     if (activeId < 0) {
-      set({ viewSwitching: false });
       return;
     }
 
@@ -302,7 +296,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       }
       throw err;
     } finally {
-      if (seq === viewRequestSeq) set({ viewSwitching: false, viewLoadingReason: null });
+      if (seq === viewRequestSeq) set({ viewLoadingReason: null });
     }
   },
 
@@ -504,25 +498,8 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
   },
 
   deleteWallpapers: async (ids: number[]) => {
-    // 两类壁纸删除路径完全隔离：本地导入走软删除进项目回收站，
-    // 监听壁纸走「源文件移入系统回收站 + 硬删 DB」，绝不经过 trash_batch。
-    const activeId = get().activeId;
-    const isWatched =
-      activeId > 0 &&
-      useCollectionStore.getState().collections.find((c) => c.id === activeId)?.kind === "watched";
-    if (isWatched) {
-      const result = await deleteWatchedWallpapers(ids);
-      if (result.errors.length > 0) {
-        const first = result.errors[0];
-        const more = result.errors.length - 1;
-        toast.error(i18n.t("watched.deleteFailed", { first, more }));
-      }
-      if (result.deleted > 0) {
-        // 部分成功也要刷新视图，删除的行已从 DB 移除
-        publish([Signal.VIEW]);
-      }
-      return;
-    }
+    // 统一删除链路：任何来源的壁纸都先软删除进应用回收站；
+    // 「彻底删除」时再按 is_external 分流（本地物理删 / 监听进系统回收站）。
     const count = await deleteWallpaperBatch(ids);
     console.log(`[Trash] ${count} wallpapers moved to trash`);
   },

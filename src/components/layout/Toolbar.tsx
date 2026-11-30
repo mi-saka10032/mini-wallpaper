@@ -48,13 +48,13 @@ const Toolbar: React.FC<ToolbarProps> = ({ onActiveIdChange }) => {
     }
   }, [importWallpapers, notify, notifyError]);
 
-  const handleWatchedAdded = useCallback((result: AddWatchedFolderResult) => {
+  const handleWatchedAdded = useCallback((result: AddWatchedFolderResult, elapsedMs: number) => {
     setCreated({
       id: result.collection_id,
       name: result.collection_name,
       images: result.image_count,
       videos: result.video_count,
-      elapsedMs: result.elapsed_ms,
+      elapsedMs,
     });
     setNameOpen(true);
   }, []);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useOptimistic, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderPlus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
+import { generateVideoThumbnails } from "@/stores/wallpaperStore";
 import { cn } from "@/lib/utils";
 import {
   addWatchedFolder,
@@ -28,7 +29,7 @@ import type { AddWatchedFolderResult, WatchedFolderView } from "@/api/config";
 
 interface WatchedFoldersDialogProps {
   /** 新增成功后关闭本弹窗，由外层打开独立的名称确认弹窗 */
-  onAdded: (result: AddWatchedFolderResult) => void;
+  onAdded: (result: AddWatchedFolderResult, elapsedMs: number) => void;
   onClose: () => void;
   /** 首次入库期间开启全局遮罩 */
   setImporting: (value: boolean) => void;
@@ -51,6 +52,12 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
   const { t } = useTranslation();
   const [folders, setFolders] = useState<WatchedFolderView[]>([]);
   const [busy, setBusy] = useState(false);
+  // 乐观值：switch / select 立刻反映用户操作，DB 写入和 refresh 在后台完成。
+  const [optimisticFolders, applyOptimistic] = useOptimistic(
+    folders,
+    (state, patch: { id: number; enabled?: boolean; scan_interval_ms?: number }) =>
+      state.map((f) => (f.id === patch.id ? { ...f, ...patch } : f)),
+  );
   const noticeItems = t("watched.noticeItems", { returnObjects: true }) as string[];
 
   const refresh = useCallback(async () => {
@@ -70,12 +77,21 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
     if (typeof selected !== "string") return;
     setBusy(true);
     setImporting(true);
+    const started = performance.now();
     try {
       const result = await addWatchedFolder(selected);
+      // 首次入库立刻抽帧：用后端返回的 id + file_path 直接写回，
+      // loading 保持到抽帧并保存缩略图完成，才算真正「收录成功」。
+      await generateVideoThumbnails(
+        result.report.new_videos.map((v) => ({ id: v.id, file_path: v.file_path })),
+        undefined,
+        true, // knownVideos：后端已过滤为视频
+      );
+      const elapsedMs = performance.now() - started;
       // 先关弹窗，再让外层弹独立的名称确认弹窗：
       // 两个 Dialog 不在同一层级，避免遮罩叠加导致点击穿透。
       onClose();
-      onAdded(result);
+      onAdded(result, elapsedMs);
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -121,33 +137,39 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
   const handleToggle = useCallback(
     async (folder: WatchedFolderView, enabled: boolean) => {
       setBusy(true);
-      try {
-        await setWatchedEnabled({ id: folder.id, enabled });
-        await refresh();
-      } catch (e) {
-        toast.error(String(e));
-        await refresh();
-      } finally {
-        setBusy(false);
-      }
+      startTransition(async () => {
+        applyOptimistic({ id: folder.id, enabled });
+        try {
+          await setWatchedEnabled({ id: folder.id, enabled });
+          await refresh();
+        } catch (e) {
+          toast.error(String(e));
+          await refresh();
+        } finally {
+          setBusy(false);
+        }
+      });
     },
-    [refresh],
+    [refresh, applyOptimistic],
   );
 
   const handleInterval = useCallback(
     async (folder: WatchedFolderView, ms: number) => {
       setBusy(true);
-      try {
-        await setWatchedInterval({ id: folder.id, intervalMs: ms });
-        await refresh();
-      } catch (e) {
-        toast.error(String(e));
-        await refresh();
-      } finally {
-        setBusy(false);
-      }
+      startTransition(async () => {
+        applyOptimistic({ id: folder.id, scan_interval_ms: ms });
+        try {
+          await setWatchedInterval({ id: folder.id, intervalMs: ms });
+          await refresh();
+        } catch (e) {
+          toast.error(String(e));
+          await refresh();
+        } finally {
+          setBusy(false);
+        }
+      });
     },
-    [refresh],
+    [refresh, applyOptimistic],
   );
 
   return (
@@ -165,10 +187,10 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
 
       {/* 固定最大高度并开启滚动，目录再多也不会把弹窗撑出屏幕 */}
       <div className="min-h-[80px] max-h-[360px] flex-1 space-y-2 overflow-y-auto pr-1">
-        {folders.length === 0 && (
+        {optimisticFolders.length === 0 && (
           <p className="py-6 text-center text-sm text-muted-foreground">{t("watched.empty")}</p>
         )}
-        {folders.map((folder) => (
+        {optimisticFolders.map((folder) => (
           <div key={folder.id} className="rounded-md border border-border/60 p-2.5 text-sm">
             <div className="flex items-center gap-2">
               <span

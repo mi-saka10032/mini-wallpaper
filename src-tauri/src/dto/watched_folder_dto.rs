@@ -51,10 +51,3 @@ pub struct SetWatchedIntervalRequest {
     #[garde(skip)]
     pub interval_ms: i64,
 }
-
-#[derive(Debug, Deserialize, Validate)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteWatchedWallpapersRequest {
-    #[garde(length(min = 1))]
-    pub ids: Vec<i32>,
-}

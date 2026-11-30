@@ -50,3 +50,24 @@ pub async fn toggle_favorite(svc: &AppServices<'_>, wallpaper_id: i32) -> Result
     let mut fx = AppEffects::new(svc.ctx, &mut guard);
     fx.toggle_favorite(wallpaper_id).await
 }
+
+/// 新建标签收藏夹：tag 与 collection 原子创建（纯 DB，无额外副作用）。
+pub async fn create_tag_collection(
+    svc: &AppServices<'_>,
+    name: &str,
+) -> Result<crate::entities::collection::Model> {
+    crate::services::tag_collection_service::create(&svc.ctx.db, name).await
+}
+
+/// 删除标签收藏夹：级联清洗 smart 规则 + 删 tag + 联动清理显示器。
+/// 与删除普通夹一致，写库前取 config 快照。
+pub async fn delete_tag_collection(svc: &AppServices<'_>, collection_id: i32) -> Result<()> {
+    let affected_configs =
+        monitor_config_service::get_configs_by_collection_id(&svc.ctx.db, collection_id).await?;
+    crate::services::tag_collection_service::delete(&svc.ctx.db, collection_id).await?;
+
+    let mut guard = svc.scheduler.lock().await;
+    let mut fx = AppEffects::new(svc.ctx, &mut guard);
+    fx.on_collection_deleted(&affected_configs).await;
+    Ok(())
+}

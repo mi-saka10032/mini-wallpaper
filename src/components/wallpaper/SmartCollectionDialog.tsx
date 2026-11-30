@@ -16,7 +16,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { SmartRuleRow } from "@/components/wallpaper/SmartRuleRow";
-import { TagInput } from "@/components/wallpaper/TagInput";
+import { TagSelect } from "@/components/wallpaper/TagSelect";
 import { useCollectionStore } from "@/stores/collectionStore";
 import {
   SIMPLE_PRESETS,
@@ -152,19 +152,16 @@ export const SmartCollectionDialog: React.FC<SmartCollectionDialogProps> = ({
 
   // 标签条件（简单档用 includes_any 单条）
   const simpleTagRuleIndex = rules.findIndex((r) => r.field === "tag");
-  const simpleTagNames = useMemo(() => {
-    if (simpleTagRuleIndex < 0) return [];
-    const ids = (rules[simpleTagRuleIndex].value as number[]) ?? [];
-    return ids.map((id) => tagNameById.get(id)).filter((n): n is string => n != null);
-  }, [rules, simpleTagRuleIndex, tagNameById]);
+  const simpleTagIds = useMemo(() => {
+    if (simpleTagRuleIndex < 0) return new Set<number>();
+    return new Set((rules[simpleTagRuleIndex].value as number[]) ?? []);
+  }, [rules, simpleTagRuleIndex]);
 
-  const setSimpleTags = (names: string[]) => {
-    const idByName = new Map(tags.map((tenta) => [tenta.name, tenta.id]));
-    const ids = names.map((n) => idByName.get(n)).filter((id): id is number => id != null);
+  const setSimpleTags = (ids: Set<number>) => {
     setRules((prev) => {
       const next = prev.filter((r) => r.field !== "tag");
-      if (ids.length > 0) {
-        next.push({ field: "tag", op: "includes_any", value: ids });
+      if (ids.size > 0) {
+        next.push({ field: "tag", op: "includes_any", value: [...ids] });
       }
       return next;
     });
@@ -282,12 +279,7 @@ export const SmartCollectionDialog: React.FC<SmartCollectionDialogProps> = ({
               {/* 标签 */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-foreground">{t("smart.tagLabel")}</label>
-                <TagInput
-                  value={simpleTagNames}
-                  onChange={setSimpleTags}
-                  suggestions={tags.map((tenta) => tenta.name)}
-                  placeholder={t("smart.tagPlaceholder")}
-                />
+                <TagSelect options={tags} selectedIds={simpleTagIds} onChange={setSimpleTags} />
                 <p className="text-xs text-foreground/40">{t("smart.tagHint")}</p>
               </div>
 

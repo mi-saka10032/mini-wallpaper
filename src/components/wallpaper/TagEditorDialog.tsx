@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import { TagInput } from "@/components/wallpaper/TagInput";
+import { TagSelect } from "@/components/wallpaper/TagSelect";
 
 // ============ 类型定义 ============
 
@@ -38,8 +38,8 @@ export interface TagEditorDialogProps {
 /**
  * 标签编辑对话框
  *
- * - single：加载该壁纸现有标签 → TagInput 覆盖编辑 → setWallpaperTags 覆盖保存
- * - batch：两个 TagInput，一个添加、一个移除，分别调用 tagWallpapers / untagWallpapers
+ * - single：加载该壁纸现有标签 → TagSelect 覆盖编辑 → setWallpaperTags 覆盖保存
+ * - batch：两个 TagSelect，一个添加、一个移除，分别调用 tagWallpapers / untagWallpapers
  */
 export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
   open,
@@ -54,12 +54,14 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
   const [saving, setSaving] = useState(false);
 
   // single：覆盖式标签集合
-  const [singleTags, setSingleTags] = useState<string[]>([]);
+  const [singleIds, setSingleIds] = useState<Set<number>>(new Set());
   // batch：待添加 / 待移除
-  const [addTags, setAddTags] = useState<string[]>([]);
-  const [removeTags, setRemoveTags] = useState<string[]>([]);
+  const [addIds, setAddIds] = useState<Set<number>>(new Set());
+  const [removeIds, setRemoveIds] = useState<Set<number>>(new Set());
 
-  const suggestions = allTags.map((tenta) => tenta.name);
+  /** TagSelect 用 id；API 仍按 name resolve-or-create，保存时做一次映射 */
+  const namesFor = (ids: Set<number>): string[] =>
+    allTags.filter((t) => ids.has(t.id)).map((t) => t.name);
 
   // 打开时加载数据
   useEffect(() => {
@@ -77,9 +79,14 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
         ]);
         if (cancelled) return;
         setAllTags(tags);
-        setSingleTags(current.map((c) => c.name));
-        setAddTags([]);
-        setRemoveTags([]);
+        const idByName = new Map(tags.map((t) => [t.name, t.id]));
+        setSingleIds(
+          new Set(
+            current.map((c) => idByName.get(c.name)).filter((id): id is number => id != null),
+          ),
+        );
+        setAddIds(new Set());
+        setRemoveIds(new Set());
       } catch (e) {
         console.error("[TagEditorDialog.load]", e);
         toast.error(t("tags.loadFailed"));
@@ -99,23 +106,16 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
     setSaving(true);
     try {
       if (mode === "single") {
-        await setWallpaperTags(wallpaperIds[0], singleTags);
+        await setWallpaperTags(wallpaperIds[0], namesFor(singleIds));
         toast.success(t("tags.saved"));
       } else {
         let added = 0;
         let removed = 0;
-        if (addTags.length > 0) {
-          added = await tagWallpapers(wallpaperIds, addTags);
+        if (addIds.size > 0) {
+          added = await tagWallpapers(wallpaperIds, namesFor(addIds));
         }
-        if (removeTags.length > 0) {
-          // 移除需按 id：从 allTags 解析已存在标签的 id（不存在的移除名忽略）
-          const idByName = new Map(allTags.map((tenta) => [tenta.name, tenta.id]));
-          const removeIds = removeTags
-            .map((name) => idByName.get(name))
-            .filter((id): id is number => id != null);
-          if (removeIds.length > 0) {
-            removed = await untagWallpapers(wallpaperIds, removeIds);
-          }
+        if (removeIds.size > 0) {
+          removed = await untagWallpapers(wallpaperIds, [...removeIds]);
         }
         toast.success(t("tags.batchApplied", { added, removed }));
       }
@@ -126,10 +126,10 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [mode, wallpaperIds, singleTags, addTags, removeTags, allTags, onOpenChange, t]);
+  }, [mode, wallpaperIds, singleIds, addIds, removeIds, allTags, onOpenChange, t]);
 
   const isBatch = mode === "batch";
-  const nothingToDo = isBatch ? addTags.length === 0 && removeTags.length === 0 : false;
+  const nothingToDo = isBatch ? addIds.size === 0 && removeIds.size === 0 : false;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -152,36 +152,19 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
                 <Plus className="size-3.5 text-primary" />
                 {t("tags.addLabel")}
               </label>
-              <TagInput
-                value={addTags}
-                onChange={setAddTags}
-                suggestions={suggestions}
-                placeholder={t("tags.addPlaceholder")}
-                autoFocus
-              />
+              <TagSelect options={allTags} selectedIds={addIds} onChange={setAddIds} />
             </div>
             <div className="flex flex-col gap-1.5">
               <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                 <Minus className="size-3.5 text-destructive" />
                 {t("tags.removeLabel")}
               </label>
-              <TagInput
-                value={removeTags}
-                onChange={setRemoveTags}
-                suggestions={suggestions}
-                placeholder={t("tags.removePlaceholder")}
-              />
+              <TagSelect options={allTags} selectedIds={removeIds} onChange={setRemoveIds} />
             </div>
           </div>
         ) : (
           <div className="flex flex-col gap-1.5 py-1">
-            <TagInput
-              value={singleTags}
-              onChange={setSingleTags}
-              suggestions={suggestions}
-              placeholder={t("tags.inputPlaceholder")}
-              autoFocus
-            />
+            <TagSelect options={allTags} selectedIds={singleIds} onChange={setSingleIds} />
             <p className="text-xs text-foreground/40">{t("tags.editHint")}</p>
           </div>
         )}

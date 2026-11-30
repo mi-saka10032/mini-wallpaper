@@ -5,6 +5,7 @@ pub mod monitor_config_service;
 pub mod scene_service;
 pub mod smart_collection_service;
 pub mod smart_rule;
+pub mod tag_collection_service;
 pub mod tag_service;
 pub mod wallpaper_service;
 pub mod watched_folder_service;

@@ -8,7 +8,6 @@ export interface TagOptionItemProps {
   onToggle: () => void;
   /** 引用计数，仅 TagSelect 展示 */
   count?: number;
-  /** TagInput 用来 preventDefault 保住输入框焦点，支持连续勾选 */
   onMouseDown?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 

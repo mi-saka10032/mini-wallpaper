@@ -16,10 +16,12 @@ pub struct Model {
     /// 内置收藏夹由 m006 迁移种入，名为「我喜欢」，全表至多一条。
     /// 业务约束：不可重命名、不可删除（service 层守卫 + db unique partial index 兜底）。
     pub is_builtin: i32,
-    /// 收藏夹类型：`manual`（手动）/ `smart`（智能收藏夹）。见 m009。
+    /// 收藏夹类型：`manual`（手动）/ `smart`（智能收藏夹）/ `watched`（目录监听）/ `tag`（标签夹）。
+    /// 见 m009（smart）/ m012（watched）/ m014（tag）。
     ///
-    /// 手动收藏夹成员走 `collection_wallpapers`；智能收藏夹成员由 `rule_json`
-    /// 实时求值，不物化。默认 `manual`，内置「我喜欢」亦为手动。
+    /// 手动收藏夹成员走 `collection_wallpapers`；smart / tag 成员由 `rule_json`
+    /// 实时求值，不物化。tag 的规则固定为单条 `tag includes_any [tag_id]`，
+    /// 与 tag 一一绑定（见 m014）。默认 `manual`，内置「我喜欢」亦为手动。
     #[sea_orm(default_value = "manual")]
     pub kind: String,
     /// 智能收藏夹规则（结构化 JSON schema，防注入）。手动收藏夹为 NULL。

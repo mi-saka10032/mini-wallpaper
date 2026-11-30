@@ -79,6 +79,22 @@ impl SmartRule {
         Ok(rule)
     }
 
+    /// 展示 / 求值用解析：逐条校验规则合法性，但允许「零条规则」。
+    ///
+    /// 标签夹删除时级联清洗 smart 规则，可能把最后一条 tag 规则移除。
+    /// 空规则不代表「匹配全部」（那样会泄露所有壁纸），而是「无匹配」——
+    /// 由 `smart_collection_service::rule_condition` 编译为恒假条件。
+    /// 保存路径仍走 `parse_and_validate` 拒绝空规则，二者职责不同。
+    pub fn parse_for_display(json: &str) -> Result<Self> {
+        let rule: SmartRule =
+            serde_json::from_str(json).map_err(|e| anyhow::anyhow!("规则 JSON 解析失败: {}", e))?;
+        for (i, item) in rule.rules.iter().enumerate() {
+            item.validate()
+                .map_err(|e| anyhow::anyhow!("第 {} 条规则非法: {}", i + 1, e))?;
+        }
+        Ok(rule)
+    }
+
     /// 序列化为紧凑 JSON（入库用）
     #[allow(dead_code)]
     pub fn to_json(&self) -> Result<String> {
@@ -401,6 +417,15 @@ mod tests {
     #[test]
     fn rejects_between_reversed() {
         let json = r#"{"combinator":"and","rules":[{"field":"width","op":"between","value":[3840,1920]}]}"#;
+        assert!(SmartRule::parse_and_validate(json).is_err());
+    }
+
+    /// 展示解析允许空规则（级联清洗的副作用），保存解析仍拒绝。
+    #[test]
+    fn parse_for_display_allows_empty_rules_but_save_rejects() {
+        let json = r#"{"version":1,"combinator":"and","rules":[]}"#;
+        let display = SmartRule::parse_for_display(json).expect("display should allow empty");
+        assert!(display.rules.is_empty());
         assert!(SmartRule::parse_and_validate(json).is_err());
     }
 }

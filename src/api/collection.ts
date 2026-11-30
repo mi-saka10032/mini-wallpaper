@@ -59,3 +59,13 @@ export async function updateSmart(
 export async function previewSmartCount(ruleJson: string): Promise<number> {
   return invoke(COMMANDS.PREVIEW_SMART_COUNT, { ruleJson });
 }
+
+/** 新建标签收藏夹（同时创建绑定 tag，重名会被后端拒绝） */
+export async function createTagCollection(name: string): Promise<Collection> {
+  return invoke(COMMANDS.CREATE_TAG_COLLECTION, { name });
+}
+
+/** 删除标签收藏夹（级联删 tag + 清洗 smart 规则） */
+export async function deleteTagCollection(id: number): Promise<void> {
+  return invoke(COMMANDS.DELETE_TAG_COLLECTION, { id });
+}

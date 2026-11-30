@@ -86,7 +86,8 @@
     "importSkippedBySize": "{{count}} 个过大跳过",
     "importSummarySeparator": "，",
     "importFailed": "导入失败：{{reason}}",
-    "importNothing": "没有可导入的文件"
+    "importNothing": "没有可导入的文件",
+    "tagNoSort": "标签收藏夹不可排序、不可编辑"
   },
   "monitor": {
     "title": "显示器设置",
@@ -452,5 +453,13 @@
     "importDone": "已收录 {{images}} 张图片、{{videos}} 个视频，耗时 {{seconds}} 秒",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{；另有 # 个失败}}",
     "moveToTrash": "移入应用回收站"
+  },
+  "tagCollection": {
+    "section": "标签收藏夹",
+    "createTitle": "新建标签收藏夹",
+    "createDesc": "输入标签名，确认后会创建同名标签与对应的标签收藏夹。",
+    "namePlaceholder": "输入标签名",
+    "duplicateName": "该标签已存在",
+    "emptyRule": "该收藏夹规则引用的标签已删除，请重新配置规则。"
   }
 }

@@ -7,9 +7,10 @@ use crate::application::{self, AppServices};
 use crate::context::AppContext;
 use crate::dto::collection_dto::{
     AddWallpapersRequest, CreateCollectionRequest, CreateSmartCollectionRequest,
-    DeleteCollectionRequest, GetCollectionWallpapersRequest, PreviewSmartCountRequest,
-    RemoveWallpapersRequest, RenameCollectionRequest, ReorderCollectionsRequest,
-    ReorderWallpapersRequest, ToggleFavoriteRequest, UpdateSmartCollectionRequest,
+    CreateTagCollectionRequest, DeleteCollectionRequest, GetCollectionWallpapersRequest,
+    PreviewSmartCountRequest, RemoveWallpapersRequest, RenameCollectionRequest,
+    ReorderCollectionsRequest, ReorderWallpapersRequest, ToggleFavoriteRequest,
+    UpdateSmartCollectionRequest,
 };
 use crate::dto::Validated;
 use crate::entities::{collection, wallpaper};
@@ -184,4 +185,26 @@ pub async fn preview_smart_count(
     let req = req.into_inner();
     let app_ctx: &AppContext = ctx.inner();
     Ok(collection_service::preview_smart_count(&app_ctx.db, req.rule_json).await?)
+}
+
+/// 新建标签收藏夹（tag + collection 原子创建）。
+#[tauri::command]
+pub async fn create_tag_collection(
+    ctx: State<'_, Arc<AppContext>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
+    req: Validated<CreateTagCollectionRequest>,
+) -> CommandResult<collection::Model> {
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
+    Ok(application::collection::create_tag_collection(&svc, &req.into_inner().name).await?)
+}
+
+/// 删除标签收藏夹（级联删 tag + 清洗 smart 规则）。
+#[tauri::command]
+pub async fn delete_tag_collection(
+    ctx: State<'_, Arc<AppContext>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
+    req: Validated<DeleteCollectionRequest>,
+) -> CommandResult<()> {
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
+    Ok(application::collection::delete_tag_collection(&svc, req.into_inner().id).await?)
 }

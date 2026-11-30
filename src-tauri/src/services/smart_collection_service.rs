@@ -25,14 +25,15 @@ use crate::services::wallpaper_service;
 
 /// 从收藏夹模型加载并校验规则；非 smart 或规则缺失时报错
 fn load_rule(model: &collection::Model) -> Result<SmartRule> {
-    if model.kind != "smart" {
-        return Err(anyhow!("收藏夹 {} 不是智能收藏夹", model.id));
+    // tag 夹也是规则驱动（规则固定为单 tag 条件），与 smart 共用求值引擎。
+    if model.kind != "smart" && model.kind != "tag" {
+        return Err(anyhow!("收藏夹 {} 不是规则驱动收藏夹", model.id));
     }
     let json = model
         .rule_json
         .as_deref()
         .ok_or_else(|| anyhow!("智能收藏夹 {} 缺少规则", model.id))?;
-    SmartRule::parse_and_validate(json)
+    SmartRule::parse_for_display(json)
 }
 
 /// 编译规则为查询条件，并叠加「未进回收站」过滤
@@ -49,6 +50,10 @@ fn load_rule(model: &collection::Model) -> Result<SmartRule> {
 /// 且会把回收站外任意壁纸误纳入命中集。此处显式建立顶层 AND：
 /// `(规则条件) AND (deleted_at IS NULL)`，与 combinator 取值无关。
 fn rule_condition(rule: &SmartRule) -> Result<Condition> {
+    // 空规则（标签夹删除级联清洗的副作用）：恒假，绝不退化成「匹配全部」。
+    if rule.rules.is_empty() {
+        return Ok(Condition::all().add(Expr::value(false)));
+    }
     // 只排除回收站；外部监听壁纸同样参与规则匹配。
     Ok(Condition::all()
         .add(rule.build_condition()?)

@@ -17,10 +17,10 @@ export interface TagSelectProps {
 
 /**
  * 标签多选筛选器：Popover + 勾选列表，仅可选择已有标签。
- * 与 TagInput 共用 TagOptionItem 的 checkbox 勾选语义，差异只在不支持输入新建。
+ * 全应用唯一的标签选择控件：新建标签入口收敛到标签收藏夹弹窗，
+ * 壁纸编辑 / 智能规则一律从这里选已有标签。
  *
- * 用于空间紧凑的工具栏（如 FilterBar）——TagInput 的 chips 在窄容器里会
- * 换行把工具栏撑高，而 Select 形态宽度恒定。命中任一选中 tag 即算匹配，
+ * 用于空间紧凑的工具栏（如 FilterBar）——Select 形态宽度恒定。命中任一选中 tag 即算匹配，
  * 求值在后端（get_wallpapers_by_tags），本组件只维护 id 集合。
  */
 export const TagSelect: React.FC<TagSelectProps> = ({

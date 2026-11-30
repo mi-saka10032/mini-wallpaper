@@ -197,7 +197,7 @@ pub async fn create_watched_collection(
         .one(db)
         .await?
         .map(|m| m.sort_order)
-        .unwrap_or(crate::services::collection_service::WATCHED_SORT_BASE - 1);
+        .unwrap_or(0);
 
     Ok(collection::ActiveModel {
         name: Set(name.to_string()),

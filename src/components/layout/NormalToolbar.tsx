@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, type FC } from "react";
-import { Move, Plus, RefreshCw, Search, Settings2, Sparkles, X } from "lucide-react";
+import { Move, Plus, RefreshCw, Search, Settings2, Sparkles, Tags, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
@@ -13,6 +13,10 @@ interface NormalToolbarProps {
   isSmartCollection: boolean;
   /** 监听夹：成员由目录扫描独占，禁止新增、提供同步、管理走源文件删除 */
   isWatchedCollection: boolean;
+  /** 标签夹：规则固定不可编辑，屏蔽管理/编辑规则按钮，仅保留查找 */
+  isTagCollection: boolean;
+  /** 标签夹绑定的 tag 名（与 collection.name 一一对应） */
+  collectionName?: string;
   isEmpty: boolean;
   searchExpanded: boolean;
   normalKeyword: string;
@@ -47,6 +51,8 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
     isCollectionView,
     isSmartCollection,
     isWatchedCollection,
+    isTagCollection,
+    collectionName,
     isEmpty,
     searchExpanded,
     normalKeyword,
@@ -107,6 +113,15 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
       <>
         {/* ===== 槽位一：左操作区（视图级动作，统一为定宽图标按钮） ===== */}
         <div className="flex shrink-0 items-center gap-1">
+          {isTagCollection && collectionName ? (
+            <span
+              className="flex min-w-0 max-w-40 items-center gap-1.5 text-sm text-foreground"
+              title={collectionName}
+            >
+              <Tags className="size-4 shrink-0 text-primary" />
+              <span className="truncate">{collectionName}</span>
+            </span>
+          ) : null}
           {isCollectionView ? (
             isWatchedCollection ? (
               /* 监听夹成员由扫描独占：没有「新增」，只提供手动同步 */
@@ -213,15 +228,25 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
           ) : !isEmpty ? (
             <span
               className="truncate whitespace-nowrap text-xs text-foreground/40"
-              title={!isCollectionView ? t("main.localNoSort") : t("main.smartNoSort")}
+              title={
+                !isCollectionView
+                  ? t("main.localNoSort")
+                  : isTagCollection
+                    ? t("main.tagNoSort")
+                    : t("main.smartNoSort")
+              }
             >
-              {!isCollectionView ? t("main.localNoSort") : t("main.smartNoSort")}
+              {!isCollectionView
+                ? t("main.localNoSort")
+                : isTagCollection
+                  ? t("main.tagNoSort")
+                  : t("main.smartNoSort")}
             </span>
           ) : null}
 
           {/* 主操作位：智能收藏夹为「编辑规则」，其余为「管理壁纸」。
               智能收藏夹空结果时同样要显示，因为此时正是需要修正规则的场景。 */}
-          {isSmartCollection ? (
+          {isTagCollection ? null : isSmartCollection ? (
             <Button
               variant="ghost"
               size="sm"

@@ -9,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TagInput } from "@/components/wallpaper/TagInput";
+import { TagSelect } from "@/components/wallpaper/TagSelect";
 import {
   FIELD_META,
   ORIENTATION_ENUM,
@@ -60,32 +60,18 @@ export const SmartRuleRow: React.FC<SmartRuleRowProps> = ({ rule, tags, onChange
     });
   };
 
-  // tagIds 值输入：id 数组 ↔ 名字数组
-  const tagNames = (() => {
-    const ids = Array.isArray(rule.value) ? (rule.value as number[]) : [];
-    const nameById = new Map(tags.map((tenta) => [tenta.id, tenta.name]));
-    return ids.map((id) => nameById.get(id)).filter((n): n is string => n != null);
-  })();
-
-  const handleTagNamesChange = (names: string[]) => {
-    // 规则按 tag id 求值（改名不影响规则），名字仅是 UI 投影：解析不到 id 的
-    // 名字在此静默丢弃，受控回写后 chip 不会渲染，等效于「禁止创建新标签」。
-    // 不允许规则创建新标签：否则取消编辑会留下零引用的孤儿 tag 实体，
-    // 想创建标签应先去壁纸标签编辑器（那边由后端 resolve_or_create 兜底）。
-    const idByName = new Map(tags.map((tenta) => [tenta.name, tenta.id]));
-    const ids = names.map((n) => idByName.get(n)).filter((id): id is number => id != null);
-    onChange({ ...rule, value: ids });
-  };
+  // tagIds 值输入：规则按 id 求值，TagSelect 直接操作 id，无名字投影。
+  const selectedTagIds = new Set(Array.isArray(rule.value) ? (rule.value as number[]) : []);
+  const handleTagIdsChange = (ids: Set<number>) => onChange({ ...rule, value: [...ids] });
 
   const renderValueInput = () => {
     switch (valueKind) {
       case "tagIds":
         return (
-          <TagInput
-            value={tagNames}
-            onChange={handleTagNamesChange}
-            suggestions={tags.map((tenta) => tenta.name)}
-            placeholder={t("smart.tagValuePlaceholder")}
+          <TagSelect
+            options={tags}
+            selectedIds={selectedTagIds}
+            onChange={handleTagIdsChange}
             className="flex-1"
           />
         );

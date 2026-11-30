@@ -21,6 +21,8 @@ export const COMMANDS = {
   REORDER_COLLECTIONS: "reorder_collections",
   GET_COLLECTION_WALLPAPERS: "get_collection_wallpapers",
   CREATE_SMART_COLLECTION: "create_smart_collection",
+  CREATE_TAG_COLLECTION: "create_tag_collection",
+  DELETE_TAG_COLLECTION: "delete_tag_collection",
   UPDATE_SMART_COLLECTION: "update_smart_collection",
   PREVIEW_SMART_COUNT: "preview_smart_count",
   // tag
@@ -184,8 +186,8 @@ export interface Collection {
   updated_at: string;
   /** 是否系统内置（1 = 内置「我喜欢」，不可删除/重命名；0 = 用户自建） */
   is_builtin: number;
-  /** 收藏夹类型：manual（手动）/ smart（智能）/ watched（目录监听，由监听服务独占管理） */
-  kind: "manual" | "smart" | "watched";
+  /** 收藏夹类型：manual（手动）/ smart（智能）/ watched（目录监听）/ tag（标签夹） */
+  kind: "manual" | "smart" | "watched" | "tag";
   /** 智能收藏夹规则 JSON（手动收藏夹为 null） */
   rule_json: string | null;
 }
@@ -274,6 +276,12 @@ export interface SmartRule {
 }
 
 /** 创建智能收藏夹请求 */
+export interface CreateTagCollectionReq {
+  name: string;
+}
+export interface DeleteTagCollectionReq {
+  id: number;
+}
 export interface CreateSmartCollectionReq {
   name: string;
   ruleJson: string;
@@ -592,6 +600,14 @@ export interface CommandMap {
   [COMMANDS.CREATE_SMART_COLLECTION]: {
     params: { req: CreateSmartCollectionReq };
     result: Collection;
+  };
+  [COMMANDS.CREATE_TAG_COLLECTION]: {
+    params: { req: CreateTagCollectionReq };
+    result: Collection;
+  };
+  [COMMANDS.DELETE_TAG_COLLECTION]: {
+    params: { req: DeleteTagCollectionReq };
+    result: void;
   };
   [COMMANDS.UPDATE_SMART_COLLECTION]: {
     params: { req: UpdateSmartCollectionReq };

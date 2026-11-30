@@ -4,13 +4,14 @@ import {
   closestCenter,
   useSensor,
   useSensors,
+  DragOverlay,
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { memo, useCallback } from "react";
+import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Move, Heart, Pencil, Sparkles, Star, Trash2, FolderSync } from "lucide-react";
+import { Move, Heart, Pencil, Sparkles, Star, Tags, Trash2, FolderSync } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   ContextMenu,
@@ -24,6 +25,8 @@ import { useCollectionStore } from "@/stores/collectionStore";
 
 interface SortableCollectionListProps {
   collections: Collection[];
+  /** 折叠组内的项退出拖拽/碰撞检测，避免 0 高度 rect 干扰识别 */
+  disabled?: boolean;
   activeId: number;
   onActiveIdChange: (id: number) => void;
   onEditSmart: (collection: Collection) => void;
@@ -33,12 +36,24 @@ interface SortableCollectionListProps {
 
 interface SortableItemProps {
   collection: Collection;
+  disabled: boolean;
   children: React.ReactNode;
 }
 
-const SortableItem: React.FC<SortableItemProps> = memo(({ collection, children }) => {
+/** 按收藏夹类型取图标，供列表与拖拽浮层共用 */
+export function collectionIcon(collection: Collection) {
+  if (collection.is_builtin === 1)
+    return { Icon: Heart, className: "fill-[#ef4444] text-[#ef4444]" };
+  if (collection.kind === "smart") return { Icon: Sparkles, className: "text-primary" };
+  if (collection.kind === "watched") return { Icon: FolderSync, className: "" };
+  if (collection.kind === "tag") return { Icon: Tags, className: "" };
+  return { Icon: Star, className: "" };
+}
+
+const SortableItem: React.FC<SortableItemProps> = memo(({ collection, disabled, children }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: collection.id,
+    disabled,
   });
 
   return (
@@ -59,8 +74,17 @@ const SortableItem: React.FC<SortableItemProps> = memo(({ collection, children }
 SortableItem.displayName = "SortableItem";
 
 const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
-  ({ collections, activeId, onActiveIdChange, onEditSmart, onRename, onDelete }) => {
+  ({
+    collections,
+    disabled = false,
+    activeId,
+    onActiveIdChange,
+    onEditSmart,
+    onRename,
+    onDelete,
+  }) => {
     const { t } = useTranslation();
+    const [activeCollection, setActiveCollection] = useState<Collection | null>(null);
     const reorderCollections = useCollectionStore((s) => s.reorderCollections);
 
     const sensors = useSensors(
@@ -74,6 +98,7 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
 
     const handleDragEnd = useCallback(
       (event: DragEndEvent) => {
+        setActiveCollection(null);
         const { active, over } = event;
         if (!over || active.id === over.id) return;
 
@@ -94,7 +119,7 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
       const isSmart = collection.kind === "smart";
       const isWatched = collection.kind === "watched";
       const displayName = isBuiltin ? t("sidebar.builtinFavorites") : collection.name;
-      const Icon = isBuiltin ? Heart : isSmart ? Sparkles : isWatched ? FolderSync : Star;
+      const { Icon, className: iconClassName } = collectionIcon(collection);
 
       const trigger = (
         <Tooltip>
@@ -109,13 +134,7 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
                   : "text-muted-foreground hover:bg-primary-hover hover:text-foreground",
               )}
             >
-              <Icon
-                className={cn(
-                  "size-4 shrink-0",
-                  isBuiltin && "fill-[#ef4444] text-[#ef4444]",
-                  !isBuiltin && isSmart && "text-primary",
-                )}
-              />
+              <Icon className={cn("size-4 shrink-0", iconClassName)} />
               <span className="block max-w-[120px] truncate">{displayName}</span>
             </button>
           </TooltipTrigger>
@@ -161,14 +180,33 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
         {builtin.map((c) => (
           <div key={c.id}>{renderItem(c)}</div>
         ))}
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={({ active }) =>
+            setActiveCollection(custom.find((c) => c.id === active.id) ?? null)
+          }
+          onDragCancel={() => setActiveCollection(null)}
+          onDragEnd={handleDragEnd}
+        >
           <SortableContext items={custom.map((c) => c.id)} strategy={verticalListSortingStrategy}>
             {custom.map((c) => (
-              <SortableItem key={c.id} collection={c}>
+              <SortableItem key={c.id} collection={c} disabled={disabled}>
                 {renderItem(c)}
               </SortableItem>
             ))}
           </SortableContext>
+          <DragOverlay dropAnimation={null}>
+            {activeCollection ? (
+              <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-sm shadow-lg">
+                {(() => {
+                  const { Icon, className } = collectionIcon(activeCollection);
+                  return <Icon className={cn("size-4 shrink-0", className)} />;
+                })()}
+                <span className="truncate">{activeCollection.name}</span>
+              </div>
+            ) : null}
+          </DragOverlay>
         </DndContext>
         {collections.length === 0 && (
           <p className="px-3 py-2 text-xs text-foreground/40">{t("sidebar.noCollections")}</p>

@@ -453,7 +453,9 @@
     "interval": "扫描周期",
     "importDone": "已收录 {{images}} 张图片、{{videos}} 个视频，耗时 {{seconds}} 秒",
     "deleteFailed": "{{first}}{{more, plural, =0{} other{；另有 # 个失败}}",
-    "moveToTrash": "移入应用回收站"
+    "moveToTrash": "移入应用回收站",
+    "removeConfirmTitle": "确认移除此目录监听？",
+    "removeNotFound": "未找到对应的监听目录"
   },
   "tagCollection": {
     "section": "标签收藏夹",

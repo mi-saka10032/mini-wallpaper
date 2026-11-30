@@ -160,16 +160,13 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
               <Pencil className="mr-2 size-3.5" />
               {t("sidebar.rename")}
             </ContextMenuItem>
-            {/* 监听夹只能由「移除监听」级联删除，不暴露手动删除入口 */}
-            {!isWatched && (
-              <ContextMenuItem
-                onClick={() => onDelete(collection)}
-                className="text-destructive focus:text-destructive"
-              >
-                <Trash2 className="mr-2 size-3.5" />
-                {t("sidebar.delete")}
-              </ContextMenuItem>
-            )}
+            <ContextMenuItem
+              onClick={() => onDelete(collection)}
+              className="text-destructive focus:text-destructive"
+            >
+              <Trash2 className="mr-2 size-3.5" />
+              {isWatched ? t("watched.remove") : t("sidebar.delete")}
+            </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
       );

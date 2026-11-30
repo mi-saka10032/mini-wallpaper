@@ -19,8 +19,13 @@ pub fn extract_video_thumbnail(_path: &Path) -> anyhow::Result<Vec<u8>> {
     anyhow::bail!("video thumbnail extraction is not supported on this platform")
 }
 
+/// 同步抽取一批（供调用方在 blocking 线程中 await）。非 Windows 返回空。
+#[cfg(not(target_os = "windows"))]
+pub fn extract_batch(_items: Vec<(i32, PathBuf)>, _thumbnails_dir: PathBuf) -> Vec<(i32, PathBuf)> {
+    vec![]
+}
+
 /// 子线程串行抽取一批视频缩略图并落盘；回调回传成功项的 `(wallpaper_id, thumb_path)`。
-/// Windows 以外平台 noop（不回调，保持语义一致：没有封面产生）。
 #[cfg(not(target_os = "windows"))]
 pub fn spawn_extract_batch(
     _items: Vec<(i32, PathBuf)>,
@@ -30,7 +35,7 @@ pub fn spawn_extract_batch(
 }
 
 #[cfg(target_os = "windows")]
-pub use windows_impl::spawn_extract_batch;
+pub use windows_impl::{extract_batch, spawn_extract_batch};
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
@@ -265,36 +270,43 @@ mod windows_impl {
         Ok(encoded)
     }
 
-    /// 子线程串行处理整批，完成后回调成功项；线程结束即释放 COM/MF 引用计数。
+    /// 同步抽取一整批，返回成功项。调用方须保证本线程已初始化 COM/MF
+    /// （本模块的两个入口都会建立 guard）。由 blocking 线程调用以免阻塞 async runtime。
+    pub fn extract_batch(
+        items: Vec<(i32, PathBuf)>,
+        thumbnails_dir: PathBuf,
+    ) -> Vec<(i32, PathBuf)> {
+        // 声明顺序即 drop 逆序：mf 先 shutdown，com 后 uninitialize。
+        let _com = ComScope::init();
+        if let Err(e) = MfScope::acquire() {
+            log::warn!("[VideoThumb] MF 初始化失败，跳过整批: {:?}", e);
+            return vec![];
+        }
+        let mut done = Vec::new();
+        for (id, path) in items {
+            match extract_one(&path) {
+                Ok(bytes) => {
+                    let thumb_path = thumbnails_dir.join(format!("{id}.webp"));
+                    match std::fs::write(&thumb_path, &bytes) {
+                        Ok(()) => done.push((id, thumb_path)),
+                        Err(e) => log::warn!("[VideoThumb] 写入 #{} 失败: {:?}", id, e),
+                    }
+                }
+                Err(e) => log::warn!("[VideoThumb] 抽取 #{} 失败: {:?}", id, e),
+            }
+        }
+        done
+    }
+
+    /// 子线程 fire-and-forget 处理整批（后台定时任务用）；完成后回调成功项，
+    /// 线程结束即释放 COM/MF 引用计数。
     pub fn spawn_extract_batch(
         items: Vec<(i32, PathBuf)>,
         thumbnails_dir: PathBuf,
         on_done: Box<dyn FnOnce(Vec<(i32, PathBuf)>) + Send>,
     ) {
         thread::spawn(move || {
-            // 声明顺序即 drop 逆序：mf 先 shutdown，com 后 uninitialize。
-            let _com = ComScope::init();
-            let _mf = match MfScope::acquire() {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!("[VideoThumb] MF 初始化失败，跳过整批: {:?}", e);
-                    on_done(vec![]);
-                    return;
-                }
-            };
-            let mut done = Vec::new();
-            for (id, path) in items {
-                match extract_one(&path) {
-                    Ok(bytes) => {
-                        let thumb_path = thumbnails_dir.join(format!("{id}.webp"));
-                        match std::fs::write(&thumb_path, &bytes) {
-                            Ok(()) => done.push((id, thumb_path)),
-                            Err(e) => log::warn!("[VideoThumb] 写入 #{} 失败: {:?}", id, e),
-                        }
-                    }
-                    Err(e) => log::warn!("[VideoThumb] 抽取 #{} 失败: {:?}", id, e),
-                }
-            }
+            let done = extract_batch(items, thumbnails_dir);
             on_done(done);
         });
     }

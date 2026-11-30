@@ -48,6 +48,7 @@ import {
   type SectionKind,
 } from "@/hooks/useSectionOrder";
 import { useCollectionStore, type Collection } from "@/stores/collectionStore";
+import { listWatchedFolders, removeWatchedFolder } from "@/api/watchedFolder";
 import { memo, type FC } from "react";
 
 import CollectionSection from "./CollectionSection";
@@ -181,11 +182,18 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     const deleteTagCollection = useCollectionStore.getState().deleteTagCollection;
     if (deleteTarget.kind === "tag") {
       await deleteTagCollection(deleteTarget.id);
+    } else if (deleteTarget.kind === "watched") {
+      // 监听夹必须走「移除监听」级联清理 task / 源文件 / DB，
+      // 直接 deleteCollection 会留下孤儿 task 与源文件。
+      const folders = await listWatchedFolders();
+      const folder = folders.find((f) => f.collection_id === deleteTarget.id);
+      if (!folder) throw new Error(t("watched.removeNotFound"));
+      await removeWatchedFolder(folder.id);
     } else {
       await deleteCollection(deleteTarget.id);
     }
     setDeleteTarget(null);
-  }, [deleteTarget, activeId, onActiveIdChange, deleteCollection]);
+  }, [deleteTarget, activeId, onActiveIdChange, deleteCollection, t]);
 
   const toggleNormal = useCallback(() => {
     setNormalExpanded((v) => {

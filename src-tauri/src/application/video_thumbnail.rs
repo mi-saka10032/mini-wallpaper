@@ -5,8 +5,9 @@
 //!   线程抽帧并等待结果，返回时封面已落盘；
 //! - `schedule_video_thumbnails`：后台定时任务 fire-and-forget，不阻塞调度。
 //!
-//! 两者都自持 COM/MF 引用计数（用完即退），完成后回写 `thumb_path` 并 emit
-//! `video-thumbnail-ready`，前端收到后只提示用户、不自动刷新。
+//! 两者都自持 COM/MF 引用计数（用完即退），完成后回写 `thumb_path`。
+//! 仅后台异步链路 emit `video-thumbnail-ready`（前台封面已随结果可见，
+//! 再提示「请刷新」会自相矛盾）；前端收到后只弹 toast，不自动刷新。
 
 use std::path::PathBuf;
 

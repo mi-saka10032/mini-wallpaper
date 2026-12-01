@@ -186,7 +186,10 @@ const SceneDialog: FC = memo(() => {
   };
 
   return (
-    <DialogContent className="gap-0 overflow-hidden rounded-xl border-border/50 p-0 sm:max-w-[860px]">
+    <DialogContent
+      aria-describedby={undefined}
+      className="gap-0 overflow-hidden rounded-xl border-border/50 p-0 sm:max-w-[860px]"
+    >
       <div className="border-b border-border/50 px-6 py-3">
         <DialogTitle className="flex items-center gap-2 text-base font-semibold">
           <Layers className="size-4 text-primary" />

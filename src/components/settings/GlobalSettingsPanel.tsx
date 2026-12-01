@@ -65,6 +65,7 @@ const GlobalSettingsDialog: React.FC = () => {
   return (
     <DialogContent
       showCloseButton={false}
+      aria-describedby={undefined}
       className="sm:max-w-160 gap-0 overflow-hidden rounded-xl border-border/50 p-0 fluent-shadow-lg"
     >
       <DialogTitle className="sr-only">{t("settings.title")}</DialogTitle>

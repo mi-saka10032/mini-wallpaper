@@ -22,6 +22,7 @@ pub mod carousel;
 pub mod fullscreen_detector;
 pub mod registry;
 pub mod watched_folder;
+pub mod window_size;
 
 /// 任务工厂 trait
 ///

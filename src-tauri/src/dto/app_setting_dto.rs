@@ -21,6 +21,8 @@ pub mod keys {
     pub const TRASH_RETENTION_DAYS: &str = "trash_retention_days";
     /// 回收站是否自动清理过期项（true/false）
     pub const TRASH_AUTO_PURGE: &str = "trash_auto_purge";
+    /// 主窗口逻辑宽高（如 "1440x900"），由后端启动恢复与 resize 防抖持久化，不开放给前端 IPC 修改
+    pub const MAIN_WINDOW_SIZE: &str = "main_window_size";
 }
 
 /// 已知的 setting key 白名单（由 keys 模块常量自动组成）

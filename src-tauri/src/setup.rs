@@ -9,7 +9,7 @@ use crate::context::AppContext;
 #[cfg(target_os = "windows")]
 use crate::platform::windows::monitor_hotplug;
 use crate::platform::{asset_scope, global_shortcut, tray::register_tray};
-use crate::tasks::registry::TaskRegistry;
+use crate::tasks::{registry::TaskRegistry, window_size};
 use crate::utils::fs::ensure_dir;
 
 pub const AUTOSTART_ARG: &str = "--autostart";
@@ -35,6 +35,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     register_logger(app)?;
     ensure_app_dirs(app)?;
     register_runtime_state(app)?;
+    window_size::restore_and_register(app);
     spawn_tray(app);
     register_shortcuts(app);
     hide_main_on_autostart(app)?;

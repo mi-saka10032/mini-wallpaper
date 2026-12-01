@@ -94,6 +94,12 @@ function computeTriggerOffset(triggerEl: HTMLElement | null): { x: number; y: nu
   };
 }
 
+/**
+ * 无 `DialogDescription` 的对话框必须显式传 `aria-describedby={undefined}`：
+ * Radix 默认把 Content 的 aria-describedby 指向一个不存在的描述 id，
+ * 找不到就会在控制台告警。已有 DialogDescription 的调用点**不要**传，
+ * 否则会切断 Radix 内部的描述关联（{...props} 会覆盖默认属性）。
+ */
 function DialogContent({
   className,
   children,

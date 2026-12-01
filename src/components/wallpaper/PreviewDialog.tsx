@@ -202,21 +202,32 @@ const PreviewDialog: FC = memo(() => {
   }, [close, goPrev, goNext, goFirst, goLast, tagDialogOpen]);
 
   // ===== 标签（按 id 缓存，避免来回翻页重复请求） =====
-  useEffect(() => {
-    if (wallpaperId === undefined) return;
-    const cached = tagsCacheRef.current.get(wallpaperId);
-    if (cached) {
-      setTags(cached);
-      return;
+  /** 请求序号：翻页或重取时自增，旧响应回来即丢弃，避免标签串到另一张上 */
+  const tagsRequestSeqRef = useRef(0);
+
+  /** 统一的取标签入口；force 用于弹窗保存后绕过缓存强制重取 */
+  const loadTags = useCallback((id: number, force = false) => {
+    const seq = ++tagsRequestSeqRef.current;
+    if (!force) {
+      const cached = tagsCacheRef.current.get(id);
+      if (cached) {
+        setTags(cached);
+        return;
+      }
     }
-    void getWallpaperTags(wallpaperId)
+    void getWallpaperTags(id)
       .then((list) => {
         const names = list.map((x) => x.name);
-        tagsCacheRef.current.set(wallpaperId, names);
-        setTags(names);
+        tagsCacheRef.current.set(id, names);
+        if (seq === tagsRequestSeqRef.current) setTags(names);
       })
       .catch(() => {});
-  }, [wallpaperId]);
+  }, []);
+
+  useEffect(() => {
+    if (wallpaperId === undefined) return;
+    loadTags(wallpaperId);
+  }, [wallpaperId, loadTags]);
 
   // 打开灯箱 / 切到另一张时拉一次单条详情，覆盖 play_count。
   // 后端的计数是副作用、不走前端订阅，缓存里可能是旧值；按需单条拉取代价
@@ -239,14 +250,8 @@ const PreviewDialog: FC = memo(() => {
   /** 标签弹窗关闭后重取一次，覆盖缓存让 chips 立刻反映保存结果。 */
   const reloadTags = useCallback(() => {
     if (wallpaperId === undefined) return;
-    void getWallpaperTags(wallpaperId)
-      .then((list) => {
-        const names = list.map((x) => x.name);
-        tagsCacheRef.current.set(wallpaperId, names);
-        setTags(names);
-      })
-      .catch(() => {});
-  }, [wallpaperId]);
+    loadTags(wallpaperId, true);
+  }, [wallpaperId, loadTags]);
 
   const tagTargetIds = useMemo(
     () => (wallpaperId === undefined ? [] : [wallpaperId]),

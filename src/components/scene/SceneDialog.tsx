@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useState, type FC } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type FC } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers, Monitor, Pencil, Play, RefreshCw, Save, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import PopConfirm from "@/components/ui/pop-confirm";
 import { toast } from "@/components/ui/toast";
 import { formatInterval } from "@/hooks/useMonitorConfig";
 import { useCollectionStore } from "@/stores/collectionStore";
@@ -30,6 +31,10 @@ const SceneDialog: FC = memo(() => {
   const [name, setName] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingName, setEditingName] = useState("");
+  /** 应用中的场景 id：恢复 DB 配置 + 重启定时器较重，期间禁止再次触发 */
+  const [applyingId, setApplyingId] = useState<number | null>(null);
+  // state 要到下一次渲染才更新，同一事件循环里的连点靠 ref 拦住
+  const applyingRef = useRef(false);
 
   // Radix Dialog 关闭时会卸载内容，因此每次打开都会重新拉取一次。
   useEffect(() => {
@@ -70,17 +75,26 @@ const SceneDialog: FC = memo(() => {
 
   const handleApply = useCallback(
     async (id: number, sceneName: string) => {
+      if (applyingRef.current) return;
+      applyingRef.current = true;
+      setApplyingId(id);
       try {
         const result = await apply(id);
         if (result.skipped.length > 0) {
           toast.warning(
-            `${t("scene.appliedPartial", { name: sceneName })}：${result.skipped.join("；")}`,
+            t("scene.appliedPartial", {
+              name: sceneName,
+              reasons: result.skipped.join(t("scene.skippedSeparator")),
+            }),
           );
         } else {
           toast.success(t("scene.appliedOk", { name: sceneName, count: result.applied }));
         }
       } catch {
-        return;
+        // invoke 已统一弹出错误提示
+      } finally {
+        applyingRef.current = false;
+        setApplyingId(null);
       }
     },
     [apply, t],
@@ -122,6 +136,17 @@ const SceneDialog: FC = memo(() => {
     return keys[mode] ? t(keys[mode]) : mode;
   };
 
+  /** 与显示器设置面板用同一组文案，避免快照里露出原始枚举值 */
+  const fitModeLabel = (mode: string) => {
+    const keys: Record<string, string> = {
+      cover: "monitor.fitCover",
+      contain: "monitor.fitContain",
+      fill: "monitor.fitFill",
+      center: "monitor.fitCenter",
+    };
+    return keys[mode] ? t(keys[mode]) : mode;
+  };
+
   const renderMonitor = (monitor: SceneMonitorState) => {
     const boundCollection = collectionName(monitor.collectionId);
     return (
@@ -143,7 +168,7 @@ const SceneDialog: FC = memo(() => {
             </>
           )}
           <span className="text-muted-foreground">{t("scene.fitMode")}</span>
-          <span className="text-foreground">{monitor.fitMode}</span>
+          <span className="text-foreground">{fitModeLabel(monitor.fitMode)}</span>
           <span className="text-muted-foreground">{t("scene.playMode")}</span>
           <span className="text-foreground">
             {monitor.playMode === "random" ? t("monitor.random") : t("monitor.sequential")}
@@ -188,15 +213,13 @@ const SceneDialog: FC = memo(() => {
           </div>
           <div className="mx-5 rounded-lg border border-border/50 bg-card px-3 py-2 text-xs">
             <div className="flex flex-wrap gap-x-4 gap-y-1">
-              <span className="text-muted-foreground">
-                {t("scene.displayMode")}：
-                <span className="text-foreground">
-                  {current ? displayModeLabel(current.displayMode) : "—"}
-                </span>
+              <span className="text-foreground">
+                {t("scene.displayModeValue", {
+                  value: current ? displayModeLabel(current.displayMode) : "—",
+                })}
               </span>
-              <span className="text-muted-foreground">
-                {t("scene.volume")}：
-                <span className="text-foreground">{current?.globalVolume ?? "—"}</span>
+              <span className="text-foreground">
+                {t("scene.volumeValue", { value: current?.globalVolume ?? "—" })}
               </span>
             </div>
           </div>
@@ -279,6 +302,7 @@ const SceneDialog: FC = memo(() => {
                         size="xs"
                         onClick={() => void handleApply(scene.id, scene.name)}
                         title={t("scene.apply")}
+                        disabled={applyingId !== null || loading}
                       >
                         <Play className="size-3" />
                         {t("scene.apply")}
@@ -294,14 +318,23 @@ const SceneDialog: FC = memo(() => {
                       >
                         <Pencil className="size-3" />
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => void handleDelete(scene.id)}
-                        title={t("scene.delete")}
+                      <PopConfirm
+                        title={t("scene.deleteConfirmTitle")}
+                        description={t("scene.deleteConfirmDesc", { name: scene.name })}
+                        confirmText={t("scene.delete")}
+                        cancelText={t("sidebar.cancel")}
+                        confirmVariant="destructive"
+                        onConfirm={() => void handleDelete(scene.id)}
                       >
-                        <Trash2 className="size-3" />
-                      </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          title={t("scene.delete")}
+                          disabled={applyingId !== null}
+                        >
+                          <Trash2 className="size-3" />
+                        </Button>
+                      </PopConfirm>
                     </div>
                   )}
                 </div>

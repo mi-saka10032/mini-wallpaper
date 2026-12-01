@@ -12,7 +12,8 @@ import { useTrashedStore } from "@/stores/trashedStore";
 import { useWallpaperStore } from "@/stores/wallpaperStore";
 import { publish, Signal, usePubSubStore } from "@/stores/pubsubStore";
 import { useCollectionStore } from "@/stores/collectionStore";
-import { listen, EVENTS } from "@/api/event";
+import { EVENTS } from "@/api/event";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useWebGuard } from "@/hooks/useWebGuard";
 import { useAccentColor } from "@/hooks/useAccentColor";
 import { useStartupUpdateCheck } from "@/hooks/useStartupUpdateCheck";
@@ -120,68 +121,43 @@ const App: React.FC = () => {
   }, []);
 
   // 视频封面异步生成完成：只提示用户，不强制刷新视图
-  useEffect(() => {
-    const unlisten = listen(EVENTS.VIDEO_THUMBNAIL_READY, () => {
-      toast.success(t("main.videoThumbnailReady"));
-    });
-    return () => {
-      void unlisten.then((fn) => fn());
-    };
-  }, [t]);
+  useTauriEvent(EVENTS.VIDEO_THUMBNAIL_READY, () => {
+    toast.success(t("main.videoThumbnailReady"));
+  });
 
   // 后端快捷键 / 托盘触发的收藏变更不经过前端 invoke，需手动发布
-  useEffect(() => {
-    const unlisten = listen(EVENTS.FAVORITES_CHANGED, ({ wallpaper_id, favorited }) => {
-      applyFavoriteChange(wallpaper_id, favorited);
-      publish([Signal.VIEW, Signal.FAVORITES]);
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, [applyFavoriteChange]);
+  useTauriEvent(EVENTS.FAVORITES_CHANGED, ({ wallpaper_id, favorited }) => {
+    applyFavoriteChange(wallpaper_id, favorited);
+    publish([Signal.VIEW, Signal.FAVORITES]);
+  });
 
   // 场景恢复可能由托盘触发（不经过前端 invoke），后端直接改了 app_settings，
   // 必须靠事件让 settingStore 重取；monitor_configs 由 MONITOR_CONFIG_REFRESHED 负责。
-  useEffect(() => {
-    const unlisten = listen(EVENTS.APP_SETTINGS_REFRESHED, () => {
-      void useSettingStore.getState().fetchSettings();
-      // 弹窗可能正开着，陈列的状态也要跟上（含托盘触发的路径）。
-      void useSceneStore.getState().refresh();
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
+  useTauriEvent(EVENTS.APP_SETTINGS_REFRESHED, () => {
+    void useSettingStore.getState().fetchSettings();
+    // 弹窗可能正开着，陈列的状态也要跟上（含托盘触发的路径）。
+    void useSceneStore.getState().refresh();
+  });
 
   // 后台轮询发现目录失效时，后端已清库删夹；前端必须刷新夹列表，
   // 并在当前正看着这个夹时强制回本地壁纸栏，避免 activeId 指向不存在的夹。
-  useEffect(() => {
-    const unlisten = listen(EVENTS.WATCHED_FOLDERS_CHANGED, ({ invalidated_collection_id }) => {
-      const { activeId, setActiveId } = useWallpaperStore.getState();
-      if (invalidated_collection_id !== null && activeId === invalidated_collection_id) {
-        void setActiveId(LIBRARY_VIEW_ID);
-      }
-      publish([Signal.VIEW, Signal.COLLECTIONS]);
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
+  useTauriEvent(EVENTS.WATCHED_FOLDERS_CHANGED, ({ invalidated_collection_id }) => {
+    const { activeId, setActiveId } = useWallpaperStore.getState();
+    if (invalidated_collection_id !== null && activeId === invalidated_collection_id) {
+      void setActiveId(LIBRARY_VIEW_ID);
+    }
+    publish([Signal.VIEW, Signal.COLLECTIONS]);
+  });
 
-  useEffect(() => {
-    const unlisten = listen(EVENTS.RENDERER_ERROR, ({ monitor_id, message, code }) => {
-      const text = monitor_id ? `${message} (${monitor_id})` : message;
-      // extend 组降级是可用的退让而非故障，用 warning 与真正的渲染错误区分
-      if (code === "ExtendDegraded") {
-        toast.warning(text);
-      } else {
-        toast.error(text);
-      }
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
+  useTauriEvent(EVENTS.RENDERER_ERROR, ({ monitor_id, message, code }) => {
+    const text = monitor_id ? `${message} (${monitor_id})` : message;
+    // extend 组降级是可用的退让而非故障，用 warning 与真正的渲染错误区分
+    if (code === "ExtendDegraded") {
+      toast.warning(text);
+    } else {
+      toast.error(text);
+    }
+  });
 
   // activeId / viewWallpapers 由 wallpaperStore 持有：
   // 视图切换与数据拉取在 store 内完成（含竞态守卫），组件只订阅结果。

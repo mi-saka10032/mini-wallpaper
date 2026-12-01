@@ -30,10 +30,10 @@ pub async fn list_watched_folders(
 #[tauri::command]
 pub async fn add_watched_folder(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<AddWatchedFolderRequest>,
 ) -> CommandResult<watched_folder_service::AddWatchedFolderResult> {
-    let svc = AppServices::new(ctx.inner(), registry.inner());
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
     Ok(application::watched_folder::add_folder(&svc, &req.path).await?)
 }
 
@@ -41,10 +41,10 @@ pub async fn add_watched_folder(
 #[tauri::command]
 pub async fn remove_watched_folder(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<RemoveWatchedFolderRequest>,
 ) -> CommandResult<()> {
-    let svc = AppServices::new(ctx.inner(), registry.inner());
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
     application::watched_folder::remove_folder_and_stop(&svc, req.id).await?;
     Ok(())
 }
@@ -53,10 +53,10 @@ pub async fn remove_watched_folder(
 #[tauri::command]
 pub async fn set_watched_enabled(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetWatchedEnabledRequest>,
 ) -> CommandResult<()> {
-    let svc = AppServices::new(ctx.inner(), registry.inner());
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
     application::watched_folder::set_enabled(&svc, req.id, req.enabled).await?;
     Ok(())
 }
@@ -65,14 +65,14 @@ pub async fn set_watched_enabled(
 #[tauri::command]
 pub async fn set_watched_interval(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetWatchedIntervalRequest>,
 ) -> CommandResult<i64> {
-    let svc = AppServices::new(ctx.inner(), registry.inner());
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
     Ok(application::watched_folder::set_interval(&svc, req.id, req.interval_ms).await?)
 }
 
-/// 进入监听夹 / 手动刷新：强制同步，返回本次新增的视频 id 供前端补抽帧。
+/// 进入监听夹 / 手动刷新：强制同步并返回本次变更统计，视频抽帧由后端自行完成。
 /// 路径失效时上抛 `WATCHED_PATH_INVALID`，前端 toast + activeId=0 + 刷新 collections。
 #[tauri::command]
 pub async fn sync_watched_folder(
@@ -97,10 +97,10 @@ pub async fn sync_watched_folder(
 #[tauri::command]
 pub async fn set_active_view(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
+    scheduler: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetActiveViewRequest>,
 ) -> CommandResult<()> {
-    let svc = AppServices::new(ctx.inner(), registry.inner());
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
     application::watched_folder::set_active_view(&svc, req.active_id).await?;
     Ok(())
 }

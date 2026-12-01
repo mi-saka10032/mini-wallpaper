@@ -6,6 +6,13 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import PopConfirm from "@/components/ui/pop-confirm";
 import { Separator } from "@/components/ui/separator";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   DialogContent,
@@ -15,6 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
+import { formatInterval } from "@/hooks/useMonitorConfig";
 import { cn } from "@/lib/utils";
 import {
   addWatchedFolder,
@@ -35,14 +43,8 @@ interface WatchedFoldersDialogProps {
   setImporting: (value: boolean) => void;
 }
 
-const INTERVAL_OPTIONS = [
-  { label: "1m", ms: 60_000 },
-  { label: "3m", ms: 180_000 },
-  { label: "5m", ms: 300_000 },
-  { label: "10m", ms: 600_000 },
-  { label: "30m", ms: 1_800_000 },
-  { label: "1h", ms: 3_600_000 },
-] as const;
+/** 扫描周期候选（毫秒）；展示文案复用全局时间格式，随界面语言变化 */
+const INTERVAL_OPTIONS = [60_000, 180_000, 300_000, 600_000, 1_800_000, 3_600_000] as const;
 
 const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
   onAdded,
@@ -235,22 +237,29 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
                 />
                 {t("watched.enable")}
               </label>
-              <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span>{t("watched.interval")}</span>
-                <select
-                  value={folder.scan_interval_ms}
+                <Select
+                  value={String(folder.scan_interval_ms)}
+                  onValueChange={(value) => void handleInterval(folder, Number(value))}
                   disabled={busy || !folder.enabled}
-                  onChange={(e) => void handleInterval(folder, Number(e.target.value))}
-                  className="rounded border border-border bg-background px-1.5 py-0.5 text-xs"
-                  aria-label={t("watched.interval")}
                 >
-                  {INTERVAL_OPTIONS.map((opt) => (
-                    <option key={opt.ms} value={opt.ms}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <SelectTrigger
+                    size="sm"
+                    className="h-6 gap-1 px-1.5 text-xs"
+                    aria-label={t("watched.interval")}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {INTERVAL_OPTIONS.map((ms) => (
+                      <SelectItem key={ms} value={String(ms)}>
+                        {formatInterval(ms / 1000, t)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             {folder.valid === 0 && (
               <p className="mt-1.5 text-xs text-destructive/80">{t("watched.invalidHint")}</p>

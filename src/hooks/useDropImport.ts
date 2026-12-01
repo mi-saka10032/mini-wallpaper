@@ -2,19 +2,12 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
- * 拖拽文件导入 Hook（双通道）
+ * 拖拽文件导入 Hook（Tauri 原生通道）
  *
- * ## 为何需要两条通道
- *
- * 原先只用 HTML5 DnD（`dataTransfer.files` → `File.arrayBuffer()` → 字节直传后端）。
- * 该方案在 `pnpm tauri dev` 下正常，但生产构建后拖入文件只闪一下 loading、
- * 壁纸并未入库 —— WebView2 在 `tauri://` 自定义协议下给出的 File 对象
- * `size` 正常却读不出内容，`arrayBuffer()` 返回空，后端自然拿不到数据。
- *
- * 因此改为优先走 Tauri 原生拖放事件（`onDragDropEvent`），它直接给出文件系统
+ * 生产构建下 WebView2 在 `tauri://` 自定义协议给出的 File 对象读不出内容
+ * （`arrayBuffer()` 返回空），因此导入只走 `onDragDropEvent` 提供的文件系统
  * 路径，由 Rust 侧做文件级 copy，与「点击导入」完全同一条已验证链路。
- *
- * HTML5 通道保留作为降级：纯浏览器环境（非 Tauri 容器）下只有它会触发。
+ * 组件上的 HTML5 drag handlers 只负责驱动覆盖蒙层，不承载导入。
  *
  * ## 已知平台差异（不是 bug，无需修）
  *
@@ -26,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  * 与 `dragDropEnabled` 无关。验证拖拽功能请用 release 构建。
  *
  * ## 其它设计要点
- * - HTML5 侧仅当 `dataTransfer.types.includes("Files")` 时响应，
+ * - 蒙层 handler 仅当 `dataTransfer.types.includes("Files")` 时响应，
  *   自动屏蔽组件内部元素（如 @dnd-kit）的拖拽事件，避免误触发。
  *   （@dnd-kit 用的是 PointerSensor，本就不依赖 HTML5 DnD。）
  * - 用 `dragCounterRef` 处理嵌套元素的 enter/leave 事件抖动。
@@ -34,17 +27,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *
  * @param enabled    是否启用拖拽响应（仅「全部壁纸」栏传 true；收藏夹 / 设置 / 回收站 /
  *                   管理模式 / 排序模式 / 加载中一律传 false）
- * @param onImport   HTML5 通道回调，拿到 File[]（降级路径）
- * @param onImportPaths 原生通道回调，拿到文件路径（Tauri 容器内的主路径）
+ * @param onImportPaths 原生通道回调，拿到文件路径
  */
 export function useDropImport({
   enabled,
-  onImport,
   onImportPaths,
 }: {
   enabled: boolean;
-  /** HTML5 降级通道：无原生通道时才需要 */
-  onImport?: (files: File[]) => void | Promise<void>;
   onImportPaths: (paths: string[]) => void | Promise<void>;
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
@@ -137,13 +126,7 @@ export function useDropImport({
       e.stopPropagation();
       dragCounterRef.current = 0;
       setIsDragOver(false);
-
-      // Tauri 容器内由原生通道负责，避免同一次拖放被处理两次
-      if ("__TAURI_INTERNALS__" in window) return;
-
-      const files = Array.from(e.dataTransfer.files);
-      if (files.length === 0) return;
-      void Promise.resolve(onImport?.(files)).catch(() => {});
+      // 实际导入由 Tauri 原生事件通道完成，这里只收起蒙层并拦住浏览器默认行为
     };
 
     return {
@@ -152,7 +135,7 @@ export function useDropImport({
       onDragLeave: handleDragLeave,
       onDrop: handleDrop,
     };
-  }, [enabled, onImport]);
+  }, [enabled]);
 
   // 状态切到禁用时，确保覆盖蒙层不残留
   const reset = useCallback(() => {

@@ -38,21 +38,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/toast";
-import { TRASH_VIEW_ID } from "@/constants/views";
-import { UI_EVENTS } from "@/constants/uiEvents";
+import { LIBRARY_VIEW_ID, TRASH_VIEW_ID } from "@/constants/views";
 import {
   groupDragId,
   isGroupDragId,
   useSectionOrder,
   type SectionKind,
-} from "@/hooks/useSectionOrder";
+} from "./sidebar/useSectionOrder";
 import { useCollectionStore, type Collection } from "@/stores/collectionStore";
+import { useDialogStore } from "@/stores/dialogStore";
 import { listWatchedFolders, removeWatchedFolder } from "@/api/watchedFolder";
 import { memo, type FC } from "react";
 
-import CollectionSection from "./CollectionSection";
+import CollectionSection from "./sidebar/CollectionSection";
+import SidebarNavItem from "./sidebar/SidebarNavItem";
+import { usePersistedToggle } from "./sidebar/usePersistedToggle";
 const SmartCollectionDialog = lazy(() => import("@/components/collection/SmartCollectionDialog"));
 const TagCollectionDialog = lazy(() => import("@/components/collection/TagCollectionDialog"));
 
@@ -82,15 +83,9 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
   const [smartEditing, setSmartEditing] = useState<Collection | null>(null);
 
   // 手风琴折叠态放 localStorage（不进 DB、不与备份耦合）
-  const [normalExpanded, setNormalExpanded] = useState(
-    () => localStorage.getItem("sidebar.normalExpanded") !== "0",
-  );
-  const [watchedExpanded, setWatchedExpanded] = useState(
-    () => localStorage.getItem("sidebar.watchedExpanded") !== "0",
-  );
-  const [tagExpanded, setTagExpanded] = useState(
-    () => localStorage.getItem("sidebar.tagExpanded") !== "0",
-  );
+  const [normalExpanded, toggleNormal] = usePersistedToggle("sidebar.normalExpanded");
+  const [watchedExpanded, toggleWatched] = usePersistedToggle("sidebar.watchedExpanded");
+  const [tagExpanded, toggleTag] = usePersistedToggle("sidebar.tagExpanded");
   const [tagDialogOpen, setTagDialogOpen] = useState(false);
 
   // 组级排序：只存 localStorage；id 前缀 group: 与组内 collection id 隔离
@@ -166,8 +161,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     }
 
     closeDialog();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dialogMode, dialogValue, dialogTarget, createCollection, renameCollection]);
+  }, [dialogMode, dialogValue, dialogTarget, createCollection, renameCollection, closeDialog, t]);
 
   // 删除确认：三种夹的后端语义不同，异常统一兜底并保证弹窗关闭
   const handleDelete = useCallback(async () => {
@@ -175,7 +169,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     const target = deleteTarget;
     try {
       if (activeId === target.id) {
-        onActiveIdChange(0);
+        onActiveIdChange(LIBRARY_VIEW_ID);
       }
       if (target.kind === "tag") {
         await useCollectionStore.getState().deleteTagCollection(target.id);
@@ -192,31 +186,12 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
       } else {
         await deleteCollection(target.id);
       }
-    } catch (e) {
-      toast.error(String(e));
+    } catch {
+      // 三个删除入口都走 invoke，错误已由 invoke 层统一提示，这里只负责收尾
     } finally {
       setDeleteTarget(null);
     }
   }, [deleteTarget, activeId, onActiveIdChange, deleteCollection, t]);
-
-  const toggleNormal = useCallback(() => {
-    setNormalExpanded((v) => {
-      localStorage.setItem("sidebar.normalExpanded", v ? "0" : "1");
-      return !v;
-    });
-  }, []);
-  const toggleWatched = useCallback(() => {
-    setWatchedExpanded((v) => {
-      localStorage.setItem("sidebar.watchedExpanded", v ? "0" : "1");
-      return !v;
-    });
-  }, []);
-  const toggleTag = useCallback(() => {
-    setTagExpanded((v) => {
-      localStorage.setItem("sidebar.tagExpanded", v ? "0" : "1");
-      return !v;
-    });
-  }, []);
 
   // 三组各自独立：内置夹置顶、普通夹一组、监听夹一组。
   // 两个 SortableCollectionList 各自持有 DndContext，天然禁止跨组拖拽。
@@ -291,7 +266,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
             label={t("watched.section")}
             icon={FolderSync}
             collections={watchedCollections}
-            onAdd={() => window.dispatchEvent(new Event(UI_EVENTS.OPEN_WATCHED_DIALOG))}
+            onAdd={() => useDialogStore.getState().openWatchedFolders()}
           />
         );
       }
@@ -330,37 +305,20 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     <div className="flex h-full w-52 shrink-0 flex-col overflow-hidden border-r border-border/50">
       {/* 顶部固定：壁纸库 + My Favorites 单独置顶 */}
       <div className="shrink-0 p-1">
-        <div className="h-8">
-          <button
-            type="button"
-            onClick={() => onActiveIdChange(0)}
-            className={cn(
-              "fluent-indicator flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors duration-150",
-              activeId === 0
-                ? "fluent-indicator-active bg-primary-hover-deep text-foreground font-medium"
-                : "text-muted-foreground hover:bg-primary-hover hover:text-foreground",
-            )}
-          >
-            <FolderOpen className="size-4" />
-            <span>{t("sidebar.allWallpapers")}</span>
-          </button>
-        </div>
+        <SidebarNavItem
+          icon={FolderOpen}
+          label={t("sidebar.allWallpapers")}
+          active={activeId === LIBRARY_VIEW_ID}
+          onClick={() => onActiveIdChange(LIBRARY_VIEW_ID)}
+        />
         {builtin && (
-          <div className="h-8">
-            <button
-              type="button"
-              onClick={() => onActiveIdChange(builtin.id)}
-              className={cn(
-                "fluent-indicator flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors duration-150",
-                activeId === builtin.id
-                  ? "fluent-indicator-active bg-primary-hover-deep text-foreground font-medium"
-                  : "text-muted-foreground hover:bg-primary-hover hover:text-foreground",
-              )}
-            >
-              <Heart className="size-4 fill-[#ef4444] text-[#ef4444]" />
-              <span>{t("sidebar.builtinFavorites")}</span>
-            </button>
-          </div>
+          <SidebarNavItem
+            icon={Heart}
+            iconClassName="fill-[#ef4444] text-[#ef4444]"
+            label={t("sidebar.builtinFavorites")}
+            active={activeId === builtin.id}
+            onClick={() => onActiveIdChange(builtin.id)}
+          />
         )}
       </div>
 
@@ -410,21 +368,12 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
 
       {/* 回收站置底，不随中间列表滚动 */}
       <div className="shrink-0 p-1">
-        <div className="h-8">
-          <button
-            type="button"
-            onClick={() => onActiveIdChange(TRASH_VIEW_ID)}
-            className={cn(
-              "fluent-indicator flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors duration-150",
-              activeId === TRASH_VIEW_ID
-                ? "fluent-indicator-active bg-primary-hover-deep text-foreground font-medium"
-                : "text-muted-foreground hover:bg-primary-hover hover:text-foreground",
-            )}
-          >
-            <Trash2 className="size-4" />
-            <span>{t("sidebar.trash")}</span>
-          </button>
-        </div>
+        <SidebarNavItem
+          icon={Trash2}
+          label={t("sidebar.trash")}
+          active={activeId === TRASH_VIEW_ID}
+          onClick={() => onActiveIdChange(TRASH_VIEW_ID)}
+        />
       </div>
 
       {/* 新建/重命名 Dialog */}

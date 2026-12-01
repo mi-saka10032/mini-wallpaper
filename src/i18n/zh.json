@@ -94,7 +94,6 @@
     "refresh": "刷新壁纸列表",
     "importImported": "已导入 {{count}} 个",
     "importSkippedUnsupported": "{{count}} 个格式不支持",
-    "importSkippedBySize": "{{count}} 个过大跳过",
     "importSummarySeparator": "，",
     "importFailed": "导入失败：{{reason}}",
     "importNothing": "没有可导入的文件",
@@ -402,8 +401,8 @@
     "desc": "保存当前桌面状态，随时一键切换回来。只保存引用与设置，不复制壁纸文件。",
     "currentTitle": "当前桌面状态",
     "refresh": "刷新",
-    "displayMode": "多屏模式",
-    "volume": "视频音量",
+    "displayModeValue": "多屏模式：{{value}}",
+    "volumeValue": "视频音量：{{value}}",
     "monitor": "显示器 {{id}}",
     "wallpaper": "壁纸",
     "collection": "收藏夹",
@@ -430,9 +429,12 @@
     "delete": "删除",
     "confirmRename": "保存名称",
     "appliedOk": "已应用「{{name}}」，{{count}} 块显示器已恢复",
-    "appliedPartial": "已应用「{{name}}」，部分项目被跳过",
+    "appliedPartial": "已应用「{{name}}」，部分项目被跳过：{{reasons}}",
     "renamed": "已重命名",
-    "deleted": "已删除场景"
+    "deleted": "已删除场景",
+    "deleteConfirmTitle": "删除这个场景？",
+    "deleteConfirmDesc": "「{{name}}」将被永久删除。",
+    "skippedSeparator": "；"
   },
   "watched": {
     "title": "目录监听",

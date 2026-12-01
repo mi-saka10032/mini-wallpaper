@@ -68,19 +68,16 @@ interface WallpaperState {
 }
 
 /**
- * 三条导入路径（文件选择器 / 原生拖放 / HTML5 拖拽）统一的返回形状。
+ * 两条导入路径（文件选择器 / 原生拖放）统一的返回形状。
  *
  * `cancelled` 区分「用户主动取消选择」与「选了但全部失败」：
- * 前者不该弹任何提示，后者必须报错。之前 importWallpapers 返回 void、
- * 其余两条返回计数，调用方无从统一判断。
+ * 前者不该弹任何提示，后者必须报错。
  */
 export interface ImportResult {
   /** 成功导入的数量 */
   imported: number;
   /** 因扩展名不受支持而跳过的数量 */
   skipped: number;
-  /** 因体积超限而跳过的数量（仅字节通道可能非零） */
-  rejectedBySize: number;
   /** 用户取消了文件选择（仅 importWallpapers 可能为 true） */
   cancelled: boolean;
 }
@@ -98,7 +95,6 @@ let viewRequestSeq = 0;
 const EMPTY_IMPORT_RESULT: ImportResult = {
   imported: 0,
   skipped: 0,
-  rejectedBySize: 0,
   cancelled: false,
 };
 
@@ -131,14 +127,13 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
   watchedImporting: false,
   viewLoadingReason: null,
 
-  /**
-   * 获取支持的扩展名（带缓存，仅首次调用时请求后端）。
-   * 失败直接上抛，交给三个导入 action 各自的反馈层提示；返回空数组会让它们
-   * 静默返回「没有可导入的文件」，与真实错误相互矛盾。
-   */
   setWatchedImporting: (value) => set({ watchedImporting: value }),
   setViewLoadingReason: (value) => set({ viewLoadingReason: value }),
 
+  /**
+   * 获取支持的扩展名（带缓存，仅首次调用时请求后端）。失败直接上抛，
+   * 返回空数组会让调用方静默返回「没有可导入的文件」，与真实错误相互矛盾。
+   */
   fetchSupportedExtensions: async () => {
     const cached = get().supportedExtensions;
     if (cached.length > 0) return cached;
@@ -156,8 +151,8 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
         ? { wallpapers: list, viewWallpapers: list }
         : { wallpapers: list },
     );
-    // 视频抽帧只在两个入口：本地导入后立刻抽、进监听夹时双 fetch 补漏。
-    // 这里不再补漏——监听写入刻意不抽帧，若在此触发会让新增目录瞬间卡 UI。
+    // 视频抽帧由后端在导入 / 监听夹同步时自行完成，这里不再补抽：
+    // 新增目录后立刻触发会让大批量入库卡住 UI。
   },
 
   setActiveId: async (id: number) => {
@@ -275,7 +270,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       // 统一由 invoke 的失效信号驱动 sync() 重取，这里不再自行刷新
 
       // 选择器已按扩展名过滤，正常不会出现 skipped；保留字段以统一形状
-      return { imported: imported.length, skipped: 0, rejectedBySize: 0, cancelled: false };
+      return { imported: imported.length, skipped: 0, cancelled: false };
     } finally {
       set({ loading: false });
     }
@@ -284,14 +279,10 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
   /**
    * 按路径导入（Tauri 原生拖放），与点击导入共用后端 import_wallpapers。
    *
-   * 传路径而非字节，因此不需要体积守卫：字节方式必须先把整个文件读进内存，
-   * 故 200MB/500MB 上限是防止前端 OOM 的保护；路径方式由后端
-   * `prepare_wallpaper_files` 用 `std::fs::copy` 做文件级拷贝，进程内存占用与
-   * 文件大小无关。数量也不设限——后端 `import_batch` 已用 buffer_unordered
-   * 按 CPU 核数限并发。
-   *
-   * 前端仅按扩展名预筛，目的是给出「N 个文件格式不支持」的准确计数；
-   * 真正的类型校验仍在后端 detect_file_type。
+   * 后端 `prepare_wallpaper_files` 用 `std::fs::copy` 做文件级拷贝，进程内存
+   * 占用与文件大小无关；数量也不设限——`import_batch` 已用 buffer_unordered
+   * 按 CPU 核数限并发。前端仅按扩展名预筛，目的是给出「N 个文件格式不支持」
+   * 的准确计数，真正的类型校验仍在后端 detect_file_type。
    */
   importByPaths: async (paths: string[]) => {
     const extensions = await get().fetchSupportedExtensions();
@@ -306,14 +297,14 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
     }
 
     if (matched.length === 0) {
-      return { imported: 0, skipped, rejectedBySize: 0, cancelled: false };
+      return { imported: 0, skipped, cancelled: false };
     }
 
     try {
       set({ loading: true });
       const imported = await importWallpaperFiles(matched);
 
-      return { imported: imported.length, skipped, rejectedBySize: 0, cancelled: false };
+      return { imported: imported.length, skipped, cancelled: false };
     } finally {
       set({ loading: false });
     }

@@ -93,32 +93,29 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
       }),
     );
 
-    const builtin = collections.filter((c) => c.is_builtin === 1);
-    const custom = collections.filter((c) => c.is_builtin !== 1);
-
+    // 内置「我喜欢」由 Sidebar 单独置顶，传入本组件的都是可排序的自定义夹
     const handleDragEnd = useCallback(
       (event: DragEndEvent) => {
         setActiveCollection(null);
         const { active, over } = event;
         if (!over || active.id === over.id) return;
 
-        const oldIndex = custom.findIndex((c) => c.id === active.id);
-        const newIndex = custom.findIndex((c) => c.id === over.id);
+        const oldIndex = collections.findIndex((c) => c.id === active.id);
+        const newIndex = collections.findIndex((c) => c.id === over.id);
         if (oldIndex === -1 || newIndex === -1) return;
 
-        const updated = [...custom];
+        const updated = [...collections];
         const [moved] = updated.splice(oldIndex, 1);
         updated.splice(newIndex, 0, moved);
         void reorderCollections(updated.map((c) => c.id)).catch(() => {});
       },
-      [custom, reorderCollections],
+      [collections, reorderCollections],
     );
 
     const renderItem = (collection: Collection) => {
-      const isBuiltin = collection.is_builtin === 1;
       const isSmart = collection.kind === "smart";
       const isWatched = collection.kind === "watched";
-      const displayName = isBuiltin ? t("sidebar.builtinFavorites") : collection.name;
+      const displayName = collection.name;
       const { Icon, className: iconClassName } = collectionIcon(collection);
 
       const trigger = (
@@ -141,10 +138,6 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
           <TooltipContent side="right">{displayName}</TooltipContent>
         </Tooltip>
       );
-
-      if (isBuiltin) {
-        return <div className="block w-full min-w-0">{trigger}</div>;
-      }
 
       return (
         <ContextMenu>
@@ -174,20 +167,20 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
 
     return (
       <div className="space-y-0.5">
-        {builtin.map((c) => (
-          <div key={c.id}>{renderItem(c)}</div>
-        ))}
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
           onDragStart={({ active }) =>
-            setActiveCollection(custom.find((c) => c.id === active.id) ?? null)
+            setActiveCollection(collections.find((c) => c.id === active.id) ?? null)
           }
           onDragCancel={() => setActiveCollection(null)}
           onDragEnd={handleDragEnd}
         >
-          <SortableContext items={custom.map((c) => c.id)} strategy={verticalListSortingStrategy}>
-            {custom.map((c) => (
+          <SortableContext
+            items={collections.map((c) => c.id)}
+            strategy={verticalListSortingStrategy}
+          >
+            {collections.map((c) => (
               <SortableItem key={c.id} collection={c} disabled={disabled}>
                 {renderItem(c)}
               </SortableItem>

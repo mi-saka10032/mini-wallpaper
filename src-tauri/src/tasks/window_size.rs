@@ -114,7 +114,7 @@ fn clamp_window_size(window: &tauri::WebviewWindow, width: u32, height: u32) -> 
 }
 
 /// 启动阶段同步恢复主窗口宽高，挂载缩放事件监听，并将防抖落盘任务注册进 `TaskRegistry`。
-pub fn restore_and_register(app: &tauri::App) {
+pub fn register_window_state_persistent(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
         warn!("[WindowSize] 主窗口不存在，跳过尺寸恢复与监听");
         return;

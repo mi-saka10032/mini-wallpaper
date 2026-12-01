@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::platform::wallpaper_renderer::MonitorRect;
+use crate::platform::windows::desktop_embedder::map_to_parent;
 
 const CLASS_NAME: windows::core::PCWSTR = w!("MiniWallpaperNativeRenderer");
 const WINDOW_NAME: windows::core::PCWSTR = w!("MiniWallpaperSurface");
@@ -106,13 +107,15 @@ impl NativeWindow {
     }
 
     /// 显示器几何变化时移动 / 调整窗口；不激活、不改 Z 序。
+    /// 已嵌入 WorkerW 时将虚拟桌面坐标换算为父窗口客户区坐标，兼容多屏负坐标布局。
     pub fn set_bounds(&self, rect: MonitorRect) -> Result<()> {
+        let (x, y) = map_to_parent(self.hwnd.0 as isize, rect.x, rect.y);
         unsafe {
             SetWindowPos(
                 self.hwnd,
                 None,
-                rect.x,
-                rect.y,
+                x,
+                y,
                 rect.width,
                 rect.height,
                 SWP_NOZORDER | SWP_NOACTIVATE,

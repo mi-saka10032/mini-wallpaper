@@ -944,7 +944,7 @@ src-tauri/src/
 │       │   ├── decode/                image / video / audio 三组 worker + frames.rs
 │       │   ├── device/                COM / HWND / 设备丢失判定
 │       │   └── render/                SharedDevice / RenderSurface / swapchain / Present
-│       └── DESKTOP_EMBEDDER_TECH_DOC.md
+│       └── (嵌入层实现见 desktop_embedder/)
 ├── tasks/                             后台任务（原 runtime/tasks/）
 │   ├── mod.rs                         TaskSpawner trait + TaskDeps（显式依赖注入）
 │   ├── registry.rs                    TaskRegistry：key → JoinHandle 生命周期（72 行）

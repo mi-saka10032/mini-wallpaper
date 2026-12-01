@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,8 +28,8 @@ import { useCollectionStore } from "@/stores/collectionStore";
 import { useMonitorConfigStore } from "@/stores/monitorConfigStore";
 import { useFavoritesStore } from "@/stores/favoritesStore";
 import { cn } from "@/lib/utils";
-
-const TagEditorDialog = lazy(() => import("@/components/wallpaper/TagEditorDialog"));
+import { LIBRARY_VIEW_ID } from "@/constants/views";
+const TagEditorDialog = lazy(() => import("@/components/tag/TagEditorDialog"));
 
 // ============ Context 类型定义 ============
 
@@ -100,6 +101,14 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
   const toggleFavorite = useFavoritesStore((s) => s.toggle);
 
   const activeConfigs = useMemo(() => configs.filter((c) => c.active), [configs]);
+
+  // 规则驱动收藏夹（智能 / 标签）成员由 rule_json 实时求值，不在
+  // collection_wallpapers 中物化。标签夹可通过摘掉标签实现「移除」，
+  // 智能夹没有可复用的排除机制，因此仅对智能夹隐藏该项。
+  const isSmartActive = useMemo(() => {
+    if (!payload) return false;
+    return collections.find((c) => c.id === payload.activeId)?.kind === "smart";
+  }, [collections, payload]);
 
   const { t } = useTranslation();
 
@@ -193,9 +202,9 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
       if (!payload) return;
       const { wallpaper, activeId } = payload;
       const targetConfig = configs.find((c) => c.monitor_id === monitorId);
-      const collectionId = activeId > 0 ? activeId : null;
+      const collectionId = activeId > LIBRARY_VIEW_ID ? activeId : null;
 
-      if (activeId === 0) {
+      if (activeId === LIBRARY_VIEW_ID) {
         if (!targetConfig?.collection_id) {
           await upsert({ monitorId, wallpaperId: wallpaper.id });
         } else {
@@ -260,12 +269,20 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
     closeMenu();
   }, [payload, closeMenu]);
 
-  // 计算菜单位置（确保不超出视口，且在鼠标右侧弹出）
+  // 计算菜单位置：按实际渲染项数估算高度，避免贴底右击时估算偏小导致底部项被裁切。
   const menuStyle = useMemo((): React.CSSProperties => {
     if (!payload) return { display: "none" };
     const { x, y } = payload.position;
     const menuWidth = 200;
-    const menuHeight = 160;
+    const rowHeight = 32;
+    const padding = 10;
+    // 设置为壁纸 / 收藏 / 编辑标签 固定 3 项
+    let itemCount = 3;
+    // 添加到收藏夹：仅「全部壁纸」或监听夹（非收藏夹视图）显示
+    if (!payload.isCollectionView || payload.isWatchedCollection) itemCount += 1;
+    // 查看文件位置 / 删除（智能夹不显示移除项）
+    itemCount += isSmartActive ? 1 : 2;
+    const menuHeight = itemCount * rowHeight + padding;
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
 
@@ -289,36 +306,48 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
       top: `${top}px`,
       zIndex: 9999,
     };
-  }, [payload]);
+  }, [payload, isSmartActive]);
 
-  // 子菜单位置（在主菜单右侧），直接计算避免 useMemo 对 mutable ref 的依赖问题
-  const getSubMenuStyle = useCallback((): React.CSSProperties => {
-    if (!menuRef.current) return { display: "none" };
-    const rect = menuRef.current.getBoundingClientRect();
+  // 子菜单定位：以「被悬停的那一行」为锚点（而非整菜单顶边），
+  // 并在挂载后实测行矩形，避免主菜单位入场动画缩放期间读到偏小的 rect。
+  const [subMenuStyle, setSubMenuStyle] = useState<React.CSSProperties>({ display: "none" });
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const menu = menuRef.current;
+    if (!subMenu || !anchor || !menu) {
+      setSubMenuStyle({ display: "none" });
+      return;
+    }
+
+    const row = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
     const subWidth = 220;
-    const subHeight = 200;
+    // 实测子菜单高度（首帧为 0 时退回保守估计）
+    const subHeight = subMenuRef.current?.getBoundingClientRect().height || 160;
 
-    // 优先在主菜单右侧
-    let left = rect.right + 2;
-    let top = rect.top;
+    // 优先贴在主菜单右侧，与悬停行顶边对齐
+    let left = menuRect.right + 2;
+    let top = row.top;
 
     if (left + subWidth > viewportW) {
-      left = rect.left - subWidth - 2;
+      left = menuRect.left - subWidth - 2;
     }
     if (top + subHeight > viewportH) {
       top = viewportH - subHeight - 8;
     }
     if (top < 8) top = 8;
 
-    return {
+    setSubMenuStyle({
       position: "fixed",
       left: `${left}px`,
       top: `${top}px`,
       zIndex: 10000,
-    };
-  }, []);
+    });
+  }, [subMenu, payload]);
 
   const contextValue = useMemo(() => ({ openContextMenu }), [openContextMenu]);
 
@@ -337,6 +366,7 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
           >
             {/* 设置为壁纸 */}
             <button
+              ref={subMenu === "setAs" ? anchorRef : null}
               type="button"
               className={cn(
                 "relative flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none",
@@ -388,6 +418,7 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
             {/* 添加到收藏夹（仅全部壁纸视图） */}
             {(!payload.isCollectionView || payload.isWatchedCollection) && (
               <button
+                ref={subMenu === "addTo" ? anchorRef : null}
                 type="button"
                 className={cn(
                   "relative flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none",
@@ -415,46 +446,48 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
               {t("main.revealInFolder")}
             </button>
 
-            {/* 删除/移除 */}
-            <button
-              type="button"
-              className={cn(
-                "relative flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none",
-                "hover:bg-accent hover:text-accent-foreground",
-                !payload.isCollectionView &&
-                  "text-destructive hover:bg-destructive/10 hover:text-destructive",
-              )}
-              onMouseEnter={() => setSubMenu(null)}
-              onClick={() => {
-                payload.onDelete(payload.wallpaper.id);
-                closeMenu();
-              }}
-            >
-              {payload.isWatchedCollection ? (
-                <>
-                  <Trash2 className="size-4 text-destructive" />
-                  {t("watched.moveToTrash")}
-                </>
-              ) : payload.isCollectionView ? (
-                <>
-                  <Unlink className="size-4 text-muted-foreground" />
-                  {t("main.removeFromCollection")}
-                </>
-              ) : (
-                <>
-                  <Trash2 className="size-4 text-destructive" />
-                  {t("main.delete")}
-                </>
-              )}
-            </button>
+            {/* 删除/移除：智能夹没有可移除的关联行，隐藏该项（标签夹走摘标签） */}
+            {!isSmartActive && (
+              <button
+                type="button"
+                className={cn(
+                  "relative flex w-full cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none",
+                  "hover:bg-accent hover:text-accent-foreground",
+                  (payload.isWatchedCollection || !payload.isCollectionView) &&
+                    "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                )}
+                onMouseEnter={() => setSubMenu(null)}
+                onClick={() => {
+                  payload.onDelete(payload.wallpaper.id);
+                  closeMenu();
+                }}
+              >
+                {payload.isWatchedCollection ? (
+                  <>
+                    <Trash2 className="size-4" />
+                    {t("watched.moveToTrash")}
+                  </>
+                ) : payload.isCollectionView ? (
+                  <>
+                    <Unlink className="size-4 text-muted-foreground" />
+                    {t("main.removeFromCollection")}
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="size-4" />
+                    {t("main.delete")}
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           {/* 子菜单：设置为壁纸 */}
           {subMenu === "setAs" && (
             <div
               ref={subMenuRef}
-              style={getSubMenuStyle()}
-              className="min-w-[10rem] max-w-[16rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg animate-in fade-in-0 zoom-in-95"
+              style={subMenuStyle}
+              className="min-w-[10rem] max-w-[16rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95"
             >
               {activeConfigs.map((config) => {
                 const isCurrent = config.wallpaper_id === payload.wallpaper.id;
@@ -485,12 +518,12 @@ export const WallpaperCardContextMenuProvider: React.FC<{ children: React.ReactN
             </div>
           )}
 
-          {/* 子菜单：添加到收藏夹 */}
-          {subMenu === "addTo" && !payload.isCollectionView && (
+          {/* 子菜单：添加到收藏夹（监听夹同样可加入手动收藏夹） */}
+          {subMenu === "addTo" && (!payload.isCollectionView || payload.isWatchedCollection) && (
             <div
               ref={subMenuRef}
-              style={getSubMenuStyle()}
-              className="min-w-[10rem] max-w-[14rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg animate-in fade-in-0 zoom-in-95"
+              style={subMenuStyle}
+              className="min-w-[10rem] max-w-[14rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95"
             >
               {manualCollections.map((col) => (
                 <button

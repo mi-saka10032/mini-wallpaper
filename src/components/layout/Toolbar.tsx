@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { FolderSync, Monitor, Plus, Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { UI_EVENTS } from "@/constants/uiEvents";
+import { SETTINGS_VIEW_ID } from "@/constants/views";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -15,8 +16,8 @@ import AccentColorToggle from "./AccentColorToggle";
 import UpdateToast from "./UpdateToast";
 
 const GlobalSettingsDialog = lazy(() => import("@/components/settings/GlobalSettingsPanel"));
-const WatchedFoldersDialog = lazy(() => import("@/components/wallpaper/WatchedFoldersDialog"));
-const WatchedNameDialog = lazy(() => import("@/components/wallpaper/WatchedNameDialog"));
+const WatchedFoldersDialog = lazy(() => import("@/components/collection/WatchedFoldersDialog"));
+const WatchedNameDialog = lazy(() => import("@/components/collection/WatchedNameDialog"));
 
 interface ToolbarProps {
   onActiveIdChange: (id: number) => void;
@@ -74,27 +75,37 @@ const Toolbar: React.FC<ToolbarProps> = ({ onActiveIdChange }) => {
     >
       {/* 左侧操作按钮 */}
       <div className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={handleImport}
-          className="gap-1.5 text-primary-foreground/70 hover:text-primary-foreground hover:bg-transparent"
-        >
-          <Plus className="size-4" />
-          <span className="text-sm">{t("toolbar.import")}</span>
-        </Button>
-        {/* 目录监听：与导入一样带文字标签 */}
-        <Dialog open={watchedOpen} onOpenChange={setWatchedOpen}>
-          <DialogTrigger asChild>
+        <Tooltip>
+          <TooltipTrigger asChild>
             <Button
               variant="ghost"
               size="sm"
+              onClick={handleImport}
               className="gap-1.5 text-primary-foreground/70 hover:text-primary-foreground hover:bg-transparent"
             >
-              <FolderSync className="size-4" />
-              <span className="text-sm">{t("watched.title")}</span>
+              <Plus className="size-4" />
+              <span className="text-sm">{t("toolbar.import")}</span>
             </Button>
-          </DialogTrigger>
+          </TooltipTrigger>
+          <TooltipContent>{t("toolbar.importTip")}</TooltipContent>
+        </Tooltip>
+        {/* 目录监听：与导入一样带文字标签 */}
+        <Dialog open={watchedOpen} onOpenChange={setWatchedOpen}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DialogTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="gap-1.5 text-primary-foreground/70 hover:text-primary-foreground hover:bg-transparent"
+                >
+                  <FolderSync className="size-4" />
+                  <span className="text-sm">{t("watched.title")}</span>
+                </Button>
+              </DialogTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{t("toolbar.watchedTip")}</TooltipContent>
+          </Tooltip>
           {watchedOpen && (
             <Suspense fallback={null}>
               <WatchedFoldersDialog
@@ -108,7 +119,7 @@ const Toolbar: React.FC<ToolbarProps> = ({ onActiveIdChange }) => {
         <Button
           variant="ghost"
           size="sm"
-          onClick={() => onActiveIdChange(-1)}
+          onClick={() => onActiveIdChange(SETTINGS_VIEW_ID)}
           className="gap-1.5 text-primary-foreground/70 hover:text-primary-foreground hover:bg-transparent"
         >
           <Monitor className="size-4" />

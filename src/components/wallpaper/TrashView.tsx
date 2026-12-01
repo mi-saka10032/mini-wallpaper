@@ -1,5 +1,14 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ArchiveRestore, Film, ImageIcon, Trash2, TriangleAlert } from "lucide-react";
+import {
+  ArchiveRestore,
+  Check,
+  ExternalLink,
+  Film,
+  HardDriveDownload,
+  ImageIcon,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -96,6 +105,18 @@ const TrashCard: React.FC<TrashCardProps> = ({
           </div>
         )}
 
+        {/* 来源角标：本地导入物理删除 / 监听源文件进系统回收站 */}
+        <span
+          className="absolute right-1.5 bottom-1.5 flex size-5 items-center justify-center rounded-full bg-black/40 text-white/90 backdrop-blur-sm"
+          title={wallpaper.is_external === 1 ? t("trash.externalPurge") : t("trash.localPurge")}
+        >
+          {wallpaper.is_external === 1 ? (
+            <ExternalLink className="size-3" />
+          ) : (
+            <HardDriveDownload className="size-3" />
+          )}
+        </span>
+
         {/* 剩余天数角标 */}
         {remainingDays !== null && (
           <span
@@ -111,11 +132,10 @@ const TrashCard: React.FC<TrashCardProps> = ({
               : t("trash.daysLeft", { count: remainingDays })}
           </span>
         )}
-
         {/* 选中标记 */}
         {selected && (
-          <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
-            ✓
+          <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+            <Check className="size-3" />
           </span>
         )}
       </button>
@@ -260,7 +280,7 @@ const TrashView: React.FC = () => {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* 来源差异提示：彻底删除时物理文件去向不同 */}
-      <div className="shrink-0 border-b border-border/40 bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground">
+      <div className="shrink-0 border-b border-border/50 bg-muted/30 px-4 py-1.5 text-xs text-muted-foreground">
         {t("trash.sourceHint")}
       </div>
 

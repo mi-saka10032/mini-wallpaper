@@ -10,8 +10,6 @@ interface MonitorConfigState {
   loading: boolean;
   /** 初始化：检测显示器 → 批量 upsert active → 创建壁纸窗口 → 监听事件 */
   init: () => Promise<void>;
-  /** 同步显示器状态（热插拔时调用，可重复执行） */
-  syncMonitors: () => Promise<void>;
   fetchConfigs: () => Promise<void>;
   upsert: (params: {
     monitorId: string;
@@ -85,12 +83,6 @@ export const useMonitorConfigStore = create<MonitorConfigState>((set) => ({
     } finally {
       set({ loading: false });
     }
-  },
-
-  syncMonitors: async () => {
-    // 前端热插拔功能已取消：显示器参数只读，变更由 Rust 侧事件驱动。
-    // 保留空实现以兼容既有调用点，后续 M20 会彻底移除该入口。
-    await useMonitorConfigStore.getState().fetchConfigs();
   },
 
   fetchConfigs: async () => {

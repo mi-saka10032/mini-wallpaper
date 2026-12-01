@@ -328,45 +328,36 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
-/* ===== Dialog 过渡动画：从触发元素位置展开/收起 ===== */
+/* ===== Dialog 过渡动画：从触发元素方向展开/收起 =====
+   居中由外层 flex 保证，这里只做「像素位移 + 缩放 + 淡入」。
+   故意不用百分比 translate：百分比以元素自身高度为基准，内容异步变高时
+   会让元素顶端移动，表现为弹出后向上回弹。 */
 @keyframes dialog-enter {
   from {
     opacity: 0;
-    transform: translate(
-        calc(-50% + var(--dialog-offset-x, 0px)),
-        calc(-50% + var(--dialog-offset-y, 0px))
-      )
-      scale(0.85);
+    transform: translate(var(--dialog-offset-x, 0px), var(--dialog-offset-y, 0px)) scale(0.85);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: translate(0, 0) scale(1);
   }
 }
 
 @keyframes dialog-exit {
   from {
     opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
+    transform: translate(0, 0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translate(
-        calc(-50% + var(--dialog-offset-x, 0px)),
-        calc(-50% + var(--dialog-offset-y, 0px))
-      )
-      scale(0.85);
+    transform: translate(var(--dialog-offset-x, 0px), var(--dialog-offset-y, 0px)) scale(0.85);
   }
 }
 
 .dialog-animate {
-  transform: translate(-50%, -50%) scale(1);
+  transform: translate(0, 0) scale(1);
 }
 
-/* 刻意不用 forwards：动画结束后回到 .dialog-animate 的静态
-   translate(-50%, -50%)，百分比按当前高度实时计算。若把动画末帧冻结，
-   Dialog 内容加载变高（loading → 表单 / chips）后中心会偏移 Δ高度/2，
-   表现为偶发「下移一点」。 */
 .dialog-animate[data-state="open"] {
   animation: dialog-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -408,4 +399,23 @@
 .panel-animate[data-state="open"] {
   opacity: 1;
   visibility: visible;
+}
+
+/* ===== Sonner Toast 收敛 =====
+ * 1. Sonner 默认 16px 内边距在短文本下显得过空，收紧到 8px 12px。
+ * 2. 关闭按钮默认 20px 圆圈偏大，缩到 16px、X 图标同步 10px。
+ * Sonner 在运行时向 <head> 追加无 @layer 的样式表，这里用多层属性选择器
+ * 提高特异性覆盖默认值，无需 !important。 */
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  padding: 8px 12px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button] {
+  width: 16px;
+  height: 16px;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button] svg {
+  width: 10px;
+  height: 10px;
 }

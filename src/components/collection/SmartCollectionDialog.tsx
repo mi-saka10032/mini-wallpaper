@@ -15,8 +15,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
-import { SmartRuleRow } from "@/components/wallpaper/SmartRuleRow";
-import { TagSelect } from "@/components/wallpaper/TagSelect";
+import { SmartRuleRow } from "@/components/collection/SmartRuleRow";
+import { TagSelect } from "@/components/tag/TagSelect";
 import { useCollectionStore } from "@/stores/collectionStore";
 import {
   SIMPLE_PRESETS,

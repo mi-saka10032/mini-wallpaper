@@ -1,7 +1,9 @@
 {
   "toolbar": {
-    "import": "导入",
-    "monitor": "显示器"
+    "import": "本地导入",
+    "importTip": "选择本地图片/视频，复制一份到应用壁纸库",
+    "monitor": "显示器",
+    "watchedTip": "监听一个文件夹，自动同步其中的壁纸，不复制源文件"
   },
   "theme": {
     "light": "浅色",
@@ -27,11 +29,17 @@
     "cancel": "取消",
     "deleteConfirmTitle": "删除收藏夹",
     "deleteConfirmDesc": "确定要删除收藏夹「{{name}}」吗？收藏夹内的壁纸不会被删除。",
+    "deleteWatchedConfirmTitle": "移除目录监听",
+    "deleteWatchedConfirmDesc": "确定要移除监听夹「{{name}}」吗？该夹及其壁纸记录将被清除，磁盘上的源文件不会被删除。",
+    "deleteTagConfirmTitle": "删除标签收藏夹",
+    "deleteTagConfirmDesc": "确定要删除标签夹「{{name}}」吗？标签「{{name}}」将一并删除，已打该标签的壁纸会失去此标签，引用它的智能收藏夹规则条件也会被移除。壁纸文件不会被删除。",
     "builtinFavorites": "我喜欢",
     "newManualCollection": "新建收藏夹",
     "newSmartCollection": "新建智能收藏夹",
     "editRule": "编辑规则",
-    "trash": "回收站"
+    "trash": "回收站",
+    "dragGroup": "拖拽调整分组顺序",
+    "add": "添加到{{section}}"
   },
   "main": {
     "selected": "已选 {{count}} 项",
@@ -45,7 +53,10 @@
     "manageWallpapers": "管理壁纸",
     "importing": "导入中...",
     "emptyCollection": "点击「添加壁纸」从壁纸库中选择",
-    "emptyAll": "点击「导入」添加壁纸",
+    "emptyAll": "点击「本地导入」添加壁纸",
+    "emptySmart": "点击「编辑规则」从壁纸库中自动获取匹配",
+    "emptyTag": "为壁纸编辑标签后自动获取",
+    "emptyWatched": "在监听目录保存壁纸文件后自动获取",
     "total": "共 {{count}} 项",
     "selectedTotal": "已选 {{selected}} / 共 {{total}} 项",
     "orderModified": "· 排序已修改，点击「完成」保存",
@@ -58,7 +69,7 @@
     "cancelConfirmKeep": "继续编辑",
     "sortWallpapers": "排序",
     "localNoSort": "本地壁纸不可排序",
-    "smartNoSort": "智能收藏夹不可排序",
+    "smartNoSort": "智能收藏夹壁纸不可排序、不可移除",
     "sortModeHint": "拖拽卡片调整顺序",
     "save": "保存",
     "removeFromCollection": "从收藏夹移除",
@@ -87,7 +98,7 @@
     "importSummarySeparator": "，",
     "importFailed": "导入失败：{{reason}}",
     "importNothing": "没有可导入的文件",
-    "tagNoSort": "标签收藏夹不可排序、不可编辑",
+    "tagNoSort": "标签收藏夹壁纸不可排序、不可编辑",
     "videoThumbnailReady": "视频封面已生成，刷新后可见"
   },
   "monitor": {

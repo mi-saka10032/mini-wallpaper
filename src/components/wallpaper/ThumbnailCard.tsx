@@ -27,6 +27,9 @@ export interface ThumbnailCardProps {
   /** 缩略图区左下角叠加层（如「使用中」角标） */
   overlayBottomLeft?: React.ReactNode;
   /** 是否禁用点击（cursor-not-allowed） */
+  /** 是否禁用行内重命名（管理模式 / 排序模式下点击应走选中或拖拽） */
+  renameDisabled?: boolean;
+  /** 是否禁用点击（cursor-not-allowed） */
   disabled?: boolean;
 }
 
@@ -50,6 +53,7 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
   overlayTopLeft,
   overlayBottomRight,
   overlayBottomLeft,
+  renameDisabled = false,
   disabled = false,
 }) => {
   const { t } = useTranslation();
@@ -95,11 +99,17 @@ const ThumbnailCard: React.FC<ThumbnailCardProps> = ({
       {/* 文件信息 */}
       <div className="flex items-center gap-1.5 px-2 py-1.5">
         <TypeIcon className="size-3.5 shrink-0 text-foreground/40" />
-        <EditableWallpaperName
-          id={wallpaper.id}
-          name={wallpaper.name}
-          className="text-xs text-foreground"
-        />
+        {renameDisabled ? (
+          <span className="truncate text-xs text-foreground" title={wallpaper.name}>
+            {wallpaper.name}
+          </span>
+        ) : (
+          <EditableWallpaperName
+            id={wallpaper.id}
+            name={wallpaper.name}
+            className="text-xs text-foreground"
+          />
+        )}
       </div>
 
       {/* 类型角标 */}

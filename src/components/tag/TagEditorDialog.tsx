@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/toast";
-import { TagSelect } from "@/components/wallpaper/TagSelect";
+import { TagSelect } from "@/components/tag/TagSelect";
 
 // ============ 类型定义 ============
 
@@ -89,7 +89,7 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
         setRemoveIds(new Set());
       } catch (e) {
         console.error("[TagEditorDialog.load]", e);
-        toast.error(t("tags.loadFailed"));
+        // invoke() 已自动 toast，这里不再重复提示
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -122,7 +122,7 @@ export const TagEditorDialog: React.FC<TagEditorDialogProps> = ({
       onOpenChange(false);
     } catch (e) {
       console.error("[TagEditorDialog.save]", e);
-      toast.error(t("tags.saveFailed"));
+      // invoke() 已自动 toast，这里不再重复提示
     } finally {
       setSaving(false);
     }

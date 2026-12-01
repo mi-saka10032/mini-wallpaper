@@ -9,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { TagSelect } from "@/components/wallpaper/TagSelect";
+import { TagSelect } from "@/components/tag/TagSelect";
 import {
   FIELD_META,
   ORIENTATION_ENUM,

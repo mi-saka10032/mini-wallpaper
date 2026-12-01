@@ -23,7 +23,7 @@ import { changeLanguage } from "@/i18n";
 import { invoke } from "@/api/invoke";
 import { COMMANDS } from "@/api/config";
 import AppLoading from "@/components/ui/AppLoading";
-import { SETTINGS_VIEW_ID, TRASH_VIEW_ID } from "@/constants/views";
+import { LIBRARY_VIEW_ID, SETTINGS_VIEW_ID, TRASH_VIEW_ID } from "@/constants/views";
 import { cn } from "@/lib/utils";
 
 // 非首屏组件懒加载
@@ -159,7 +159,7 @@ const App: React.FC = () => {
     const unlisten = listen(EVENTS.WATCHED_FOLDERS_CHANGED, ({ invalidated_collection_id }) => {
       const { activeId, setActiveId } = useWallpaperStore.getState();
       if (invalidated_collection_id !== null && activeId === invalidated_collection_id) {
-        void setActiveId(0);
+        void setActiveId(LIBRARY_VIEW_ID);
       }
       publish([Signal.VIEW, Signal.COLLECTIONS]);
     });
@@ -220,7 +220,7 @@ const App: React.FC = () => {
 
   return (
     <TooltipProvider>
-      <div className="relative h-screen w-screen overflow-hidden rounded-xl bg-background text-foreground fluent-shadow-lg">
+      <div className="relative h-screen w-screen overflow-hidden rounded-xl bg-background text-foreground">
         {/* 顶部工具栏 */}
         <div className="relative">
           <Toolbar onActiveIdChange={setActiveId} />

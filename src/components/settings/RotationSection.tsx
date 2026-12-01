@@ -65,9 +65,7 @@ const RotationSection: FC<RotationSectionProps> = memo(
           </div>
           {/* 随机模式是一轮不重复的洗牌队列，手动排序不生效，需显式告知 */}
           {playMode === "random" && (
-            <p className="text-[11px] leading-snug text-muted-foreground">
-              {t("monitor.randomHint")}
-            </p>
+            <p className="text-xs leading-snug text-muted-foreground">{t("monitor.randomHint")}</p>
           )}
         </div>
 
@@ -86,7 +84,7 @@ const RotationSection: FC<RotationSectionProps> = memo(
             max={INTERVAL_PRESETS.length - 1}
             step={1}
           />
-          <div className="flex justify-between text-[10px] text-muted-foreground">
+          <div className="flex justify-between text-xs text-muted-foreground">
             <span>{t("time.seconds", { count: 10 })}</span>
             <span>{t("time.hours", { count: 2 })}</span>
           </div>

@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { SortField, SortOrder } from "@/lib/sort";
-import TagSelect from "./TagSelect";
+import TagSelect from "@/components/tag/TagSelect";
 
 // ============ 类型定义 ============
 

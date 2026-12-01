@@ -1,4 +1,5 @@
 import type { Wallpaper } from "@/api/config";
+import { getTags } from "@/api/tag";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,6 +23,7 @@ import { useWallpaperSearch } from "@/hooks/useWallpaperSearch";
 import { cn } from "@/lib/utils";
 import { useCollectionStore } from "@/stores/collectionStore";
 import { usePreviewStore } from "@/stores/previewStore";
+import { usePubSubStore } from "@/stores/pubsubStore";
 import { useWallpaperStore } from "@/stores/wallpaperStore";
 import { ImagePlus, Search } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,8 +35,8 @@ import StatusBar from "./StatusBar";
 
 // 排序网格组件懒加载（包含 @dnd-kit 依赖）
 const SortableGrid = lazy(() => import("@/components/wallpaper/SortableGrid"));
-const TagEditorDialog = lazy(() => import("@/components/wallpaper/TagEditorDialog"));
-const SmartCollectionDialog = lazy(() => import("@/components/wallpaper/SmartCollectionDialog"));
+const TagEditorDialog = lazy(() => import("@/components/tag/TagEditorDialog"));
+const SmartCollectionDialog = lazy(() => import("@/components/collection/SmartCollectionDialog"));
 
 interface MainContentProps {
   className?: string;
@@ -67,11 +69,64 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
   // 标签夹与智能夹一样按规则实时求值，不物化成员 → 屏蔽手动排序 / 添加壁纸
   const isRuleDriven = isSmartCollection || isTagCollection;
 
+  // 规则夹的规则是否为空（无任何条件）：在渲染期外解析一次，避免 JSX 内重复 JSON.parse。
+  const hasEmptyRule = useMemo(() => {
+    if (!isRuleDriven || !activeCollection?.rule_json) return false;
+    try {
+      return (JSON.parse(activeCollection.rule_json).rules ?? []).length === 0;
+    } catch {
+      return false;
+    }
+  }, [isRuleDriven, activeCollection?.rule_json]);
+
+  // 标签夹与 tag 严格 1:1，规则固定为「tag includes_any [tagId]」；
+  // 移除成员时复用标签链路（untagWallpapers），无需物化关联行。
+  const tagId = useMemo(() => {
+    if (!isTagCollection || !activeCollection?.rule_json) return null;
+    try {
+      const rules = JSON.parse(activeCollection.rule_json).rules ?? [];
+      const tagRule = rules.find((r: { field?: string }) => r.field === "tag");
+      const first = tagRule?.value?.[0];
+      return typeof first === "number" ? first : null;
+    } catch {
+      return null;
+    }
+  }, [isTagCollection, activeCollection?.rule_json]);
+
+  // 标签夹改名只改 collection.name，不同步改 tag.name；
+  // 左上角标签展示始终按 tagId 查真实 tag 名称，并在标签或收藏夹变更后静默同步。
+  const viewVersion = usePubSubStore((s) => s.viewVersion);
+  const collectionsVersion = usePubSubStore((s) => s.collectionsVersion);
+  const [tagNameMap, setTagNameMap] = useState<Map<number, string>>(() => new Map());
+
+  useEffect(() => {
+    if (!isTagCollection || tagId === null) return;
+    let cancelled = false;
+    void getTags()
+      .then((tags) => {
+        if (cancelled) return;
+        setTagNameMap((prev) => {
+          if (prev.size === tags.length && tags.every((tag) => prev.get(tag.id) === tag.name)) {
+            return prev;
+          }
+          return new Map(tags.map((tag) => [tag.id, tag.name]));
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isTagCollection, tagId, viewVersion, collectionsVersion]);
+
+  const tagName = tagId !== null ? tagNameMap.get(tagId) : undefined;
+
   // ===== 独立 hooks 组合 =====
   const manage = useManageMode({
     isCollectionView,
     collectionId,
     isWatchedCollection,
+    isTagCollection,
+    tagId,
     onManageModeChange,
   });
 
@@ -277,10 +332,10 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           ) : (
             <NormalToolbar
               isCollectionView={isCollectionView}
-              isSmartCollection={isRuleDriven}
+              isRuleDriven={isRuleDriven}
               isWatchedCollection={isWatchedCollection}
               isTagCollection={isTagCollection}
-              collectionName={activeCollection?.name}
+              tagName={tagName}
               isEmpty={isEmpty}
               searchExpanded={search.searchExpanded}
               normalKeyword={search.normalKeyword}
@@ -309,15 +364,7 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           )}
           {...dragHandlers}
         >
-          {(isSmartCollection || isTagCollection) &&
-          activeCollection?.rule_json &&
-          (() => {
-            try {
-              return (JSON.parse(activeCollection.rule_json).rules ?? []).length === 0;
-            } catch {
-              return false;
-            }
-          })() ? (
+          {hasEmptyRule ? (
             <div className="flex h-full items-center justify-center">
               <p className="text-sm text-muted-foreground">{t("tagCollection.emptyRule")}</p>
             </div>
@@ -326,7 +373,15 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
               <div className="flex flex-col items-center gap-3 text-foreground/40">
                 <ImagePlus className="size-12" strokeWidth={1} />
                 <p className="text-sm">
-                  {isCollectionView ? t("main.emptyCollection") : t("main.emptyAll")}
+                  {isWatchedCollection
+                    ? t("main.emptyWatched")
+                    : isSmartCollection
+                      ? t("main.emptySmart")
+                      : isTagCollection
+                        ? t("main.emptyTag")
+                        : isCollectionView
+                          ? t("main.emptyCollection")
+                          : t("main.emptyAll")}
                 </p>
               </div>
             </div>
@@ -358,17 +413,23 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
           pendingRemovalsCount={manage.pendingRemovals.length}
           pendingDeletionsCount={manage.pendingDeletions.length}
         />
-        {/* 删除确认 */}
+        {/* 删除确认：监听夹走软删除，语义为「移入回收站」而非「从收藏夹移除」 */}
         <AlertDialog open={manage.deleteDialogOpen} onOpenChange={manage.setDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {isCollectionView ? t("main.removeConfirmTitle") : t("main.deleteConfirmTitle")}
+                {isWatchedCollection
+                  ? t("main.deleteConfirmTitle")
+                  : isCollectionView
+                    ? t("main.removeConfirmTitle")
+                    : t("main.deleteConfirmTitle")}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                {isCollectionView
-                  ? t("main.removeConfirmDesc", { count: manage.pendingDeleteIds.length })
-                  : t("main.deleteConfirmDesc", { count: manage.pendingDeleteIds.length })}
+                {isWatchedCollection
+                  ? t("main.deleteConfirmDesc", { count: manage.pendingDeleteIds.length })
+                  : isCollectionView
+                    ? t("main.removeConfirmDesc", { count: manage.pendingDeleteIds.length })
+                    : t("main.deleteConfirmDesc", { count: manage.pendingDeleteIds.length })}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -380,7 +441,7 @@ const MainContent: React.FC<MainContentProps> = ({ className, onManageModeChange
                   void manage.handleDeleteConfirm().catch(() => {});
                 }}
                 className={
-                  isCollectionView
+                  isCollectionView && !isWatchedCollection
                     ? ""
                     : "bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 }

@@ -24,7 +24,7 @@ import { useFavoritesStore } from "@/stores/favoritesStore";
 import { usePreviewStore } from "@/stores/previewStore";
 
 // 标签编辑复用网格右键菜单同款弹窗，只在点开时加载。
-const TagEditorDialog = lazy(() => import("@/components/wallpaper/TagEditorDialog"));
+const TagEditorDialog = lazy(() => import("@/components/tag/TagEditorDialog"));
 
 /** 胶片条只渲染当前前后各 6 张，避免大库时把缩略图全塞进 DOM */
 const FILMSTRIP_RADIUS = 6;
@@ -428,9 +428,9 @@ const PreviewDialog: FC = memo(() => {
         onClick={stop}
       >
         <div className="flex gap-1.5 overflow-x-auto px-3 py-2">
-          {strip.map(({ slot, wp }) => (
+          {strip.map(({ wp }) => (
             <button
-              key={slot}
+              key={wp.id}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -444,7 +444,7 @@ const PreviewDialog: FC = memo(() => {
             >
               {/* 无缩略图的视频不能让 <img> 去加载视频文件，会显示碎图 */}
               {!wp.thumb_path && wp.type === "video" ? (
-                <div className="flex size-full items-center justify-center bg-white/5 text-[10px] text-white/50">
+                <div className="flex size-full items-center justify-center bg-white/5 text-xs text-white/50">
                   VIDEO
                 </div>
               ) : (
@@ -459,7 +459,7 @@ const PreviewDialog: FC = memo(() => {
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-white/10 px-4 py-2.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-white/10 px-4 py-2.5 text-xs">
           <EditableWallpaperName
             id={wallpaper.id}
             name={wallpaper.name}

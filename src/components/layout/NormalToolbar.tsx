@@ -9,14 +9,14 @@ import type { Wallpaper } from "@/api/config";
 
 interface NormalToolbarProps {
   isCollectionView: boolean;
-  /** 当前收藏夹是否为智能收藏夹（成员按规则实时求值，不支持手动排序） */
-  isSmartCollection: boolean;
+  /** 规则驱动收藏夹（智能 / 标签）：成员按规则实时求值，不支持手动排序与添加 */
+  isRuleDriven: boolean;
   /** 监听夹：成员由目录扫描独占，禁止新增、提供同步、管理走源文件删除 */
   isWatchedCollection: boolean;
   /** 标签夹：规则固定不可编辑，屏蔽管理/编辑规则按钮，仅保留查找 */
   isTagCollection: boolean;
-  /** 标签夹绑定的 tag 名（与 collection.name 一一对应） */
-  collectionName?: string;
+  /** 标签夹绑定的 tag 名称（独立于 collection.name，夹改名不联动） */
+  tagName?: string;
   isEmpty: boolean;
   searchExpanded: boolean;
   normalKeyword: string;
@@ -49,10 +49,10 @@ interface NormalToolbarProps {
 const NormalToolbar: FC<NormalToolbarProps> = memo(
   ({
     isCollectionView,
-    isSmartCollection,
+    isRuleDriven,
     isWatchedCollection,
     isTagCollection,
-    collectionName,
+    tagName,
     isEmpty,
     searchExpanded,
     normalKeyword,
@@ -113,13 +113,13 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
       <>
         {/* ===== 槽位一：左操作区（视图级动作，统一为定宽图标按钮） ===== */}
         <div className="flex shrink-0 items-center gap-1">
-          {isTagCollection && collectionName ? (
+          {isTagCollection && tagName ? (
             <span
               className="flex min-w-0 max-w-40 items-center gap-1.5 text-sm text-foreground"
-              title={collectionName}
+              title={tagName}
             >
               <Tags className="size-4 shrink-0 text-primary" />
-              <span className="truncate">{collectionName}</span>
+              <span className="truncate">{tagName}</span>
             </span>
           ) : null}
           {isCollectionView ? (
@@ -135,17 +135,18 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
               >
                 <RefreshCw className="size-3.5" />
               </Button>
-            ) : collectionId !== null && !isSmartCollection ? (
+            ) : collectionId !== null && !isRuleDriven ? (
               <Dialog open={pickerOpen} onOpenChange={handlePickerOpenChange}>
                 <DialogTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="icon-sm"
-                    className="text-muted-foreground hover:bg-primary-hover hover:text-foreground"
+                    size="sm"
+                    className="gap-1.5 text-muted-foreground hover:bg-primary-hover hover:text-foreground"
                     title={t("main.addWallpaper")}
                     aria-label={t("main.addWallpaper")}
                   >
                     <Plus className="size-3.5" />
+                    {t("main.addWallpaper")}
                   </Button>
                 </DialogTrigger>
                 <WallpaperPickerDialog
@@ -168,6 +169,25 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
               <RefreshCw className="size-3.5" />
             </Button>
           )}
+          {/* 不可排序 / 不可编辑提示：紧邻左侧操作按钮，避免与右侧主操作抢空间 */}
+          {!isEmpty && !(isCollectionView && !isRuleDriven) ? (
+            <span
+              className="ml-1 truncate whitespace-nowrap text-xs text-foreground/40"
+              title={
+                !isCollectionView
+                  ? t("main.localNoSort")
+                  : isTagCollection
+                    ? t("main.tagNoSort")
+                    : t("main.smartNoSort")
+              }
+            >
+              {!isCollectionView
+                ? t("main.localNoSort")
+                : isTagCollection
+                  ? t("main.tagNoSort")
+                  : t("main.smartNoSort")}
+            </span>
+          ) : null}
         </div>
 
         {/* 弹性留白：把搜索区与右操作区一起推到右侧 */}
@@ -176,7 +196,7 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
         {/* ===== 槽位二：搜索区（折叠态与展开态共用同一槽位） ===== */}
         <div className="flex shrink-0 items-center">
           {isEmpty ? null : searchExpanded ? (
-            <div className="relative animate-in fade-in slide-in-from-right-2 duration-200">
+            <div className="relative animate-in fade-in duration-150">
               <Search className="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-foreground/40" />
               <Input
                 autoFocus
@@ -215,7 +235,7 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
 
         {/* ===== 槽位三：右操作区（次操作 + 主操作，主操作恒定居于末尾） ===== */}
         <div className="flex shrink-0 items-center gap-1">
-          {!isEmpty && isCollectionView && !isSmartCollection ? (
+          {!isEmpty && isCollectionView && !isRuleDriven ? (
             <Button
               variant="ghost"
               size="sm"
@@ -225,28 +245,10 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
               <Move className="size-3.5" />
               {t("main.sortWallpapers")}
             </Button>
-          ) : !isEmpty ? (
-            <span
-              className="truncate whitespace-nowrap text-xs text-foreground/40"
-              title={
-                !isCollectionView
-                  ? t("main.localNoSort")
-                  : isTagCollection
-                    ? t("main.tagNoSort")
-                    : t("main.smartNoSort")
-              }
-            >
-              {!isCollectionView
-                ? t("main.localNoSort")
-                : isTagCollection
-                  ? t("main.tagNoSort")
-                  : t("main.smartNoSort")}
-            </span>
           ) : null}
-
           {/* 主操作位：智能收藏夹为「编辑规则」，其余为「管理壁纸」。
               智能收藏夹空结果时同样要显示，因为此时正是需要修正规则的场景。 */}
-          {isTagCollection ? null : isSmartCollection ? (
+          {isTagCollection ? null : isRuleDriven ? (
             <Button
               variant="ghost"
               size="sm"

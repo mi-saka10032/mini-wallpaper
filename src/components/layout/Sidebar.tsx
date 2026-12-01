@@ -378,7 +378,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
 
       {/* 新建/重命名 Dialog */}
       <Dialog open={dialogMode !== null} onOpenChange={() => closeDialog()}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent aria-describedby={undefined} className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>
               {dialogMode === "create" ? t("sidebar.newCollection") : t("sidebar.renameCollection")}

@@ -1,11 +1,13 @@
-import { memo, useCallback, useMemo, useState, type FC } from "react";
+import { lazy, memo, Suspense, useCallback, useMemo, useState, type FC } from "react";
 import { Move, Plus, RefreshCw, Search, Settings2, Sparkles, Tags, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import WallpaperPickerDialog from "@/components/wallpaper/WallpaperPickerDialog";
 import type { Wallpaper } from "@/api/config";
+
+// 只在打开「添加壁纸」弹窗时加载，与 Toolbar 的监听夹弹窗同款写法
+const WallpaperPickerDialog = lazy(() => import("@/components/wallpaper/WallpaperPickerDialog"));
 
 interface NormalToolbarProps {
   isCollectionView: boolean;
@@ -149,12 +151,16 @@ const NormalToolbar: FC<NormalToolbarProps> = memo(
                     {t("main.addWallpaper")}
                   </Button>
                 </DialogTrigger>
-                <WallpaperPickerDialog
-                  collectionId={collectionId}
-                  existingWallpaperIds={existingWallpaperIds}
-                  onClose={() => setPickerOpen(false)}
-                  onConfirm={handlePickerConfirm}
-                />
+                {pickerOpen && (
+                  <Suspense fallback={null}>
+                    <WallpaperPickerDialog
+                      collectionId={collectionId}
+                      existingWallpaperIds={existingWallpaperIds}
+                      onClose={() => setPickerOpen(false)}
+                      onConfirm={handlePickerConfirm}
+                    />
+                  </Suspense>
+                )}
               </Dialog>
             ) : null
           ) : (

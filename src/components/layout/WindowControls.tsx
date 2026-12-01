@@ -72,10 +72,13 @@ const WindowControls: React.FC = () => {
           <Square className="size-3.5" />
         )}
       </button>
+      {/* 被 index.css 的工具栏着色规则刻意排除（否则 hover 红底会被
+          transparent !important 盖掉），默认色必须在这里显式给，
+          否则 dark + 默认强调色时白色 X 落在白色工具栏上完全看不见 */}
       <button
         onClick={handleClose}
         data-window-close
-        className="flex h-8 w-11 items-center justify-center transition-colors hover:bg-[#c42b1c] hover:text-white"
+        className="flex h-8 w-11 items-center justify-center text-primary-foreground opacity-70 transition-colors hover:bg-[#c42b1c] hover:text-white hover:opacity-100"
       >
         <X className="size-4" />
       </button>

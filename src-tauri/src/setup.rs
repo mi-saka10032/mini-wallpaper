@@ -9,7 +9,7 @@ use crate::context::AppContext;
 #[cfg(target_os = "windows")]
 use crate::platform::windows::monitor_hotplug;
 use crate::platform::{asset_scope, global_shortcut, tray::register_tray};
-use crate::tasks::{registry::TaskRegistry, window_size};
+use crate::tasks::{registry::TaskRegistry, window_size::register_window_state_persistent};
 use crate::utils::fs::ensure_dir;
 
 pub const AUTOSTART_ARG: &str = "--autostart";
@@ -35,14 +35,14 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     register_logger(app)?;
     ensure_app_dirs(app)?;
     register_runtime_state(app)?;
-    window_size::restore_and_register(app);
-    spawn_tray(app);
+    register_window_state_persistent(app);
+    register_spawn_tray(app);
     register_shortcuts(app);
-    hide_main_on_autostart(app)?;
     spawn_trash_purge(app);
-    start_monitor_hotplug(app);
+    register_monitor_hotplug(app);
     spawn_manager_init(app);
     start_watched_folders(app);
+    hide_main_on_autostart(app)?;
     Ok(())
 }
 
@@ -142,7 +142,7 @@ fn hide_main_on_autostart(app: &tauri::App) -> tauri::Result<()> {
 /// 托盘注册转 spawn：用户不会在启动瞬间点托盘；
 /// 失败只 warn 不中止启动（托盘可用性不该阻止主应用）。
 /// refresh_tray_menu 已有「托盘未注册则跳过」兜底。
-fn spawn_tray(app: &tauri::App) {
+fn register_spawn_tray(app: &tauri::App) {
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = register_tray(&handle).await {
@@ -182,7 +182,7 @@ fn spawn_manager_init(app: &tauri::App) {
 /// 完成 DB → slot → reconcile 闭环。
 /// 非 Windows 平台无 Win32 消息源，直接返回。
 #[cfg(target_os = "windows")]
-fn start_monitor_hotplug(app: &tauri::App) {
+fn register_monitor_hotplug(app: &tauri::App) {
     use std::time::Duration;
 
     let app_handle = app.handle().clone();
@@ -232,7 +232,7 @@ fn start_monitor_hotplug(app: &tauri::App) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn start_monitor_hotplug(_app: &tauri::App) {}
+fn register_monitor_hotplug(_app: &tauri::App) {}
 
 /// 启动后扫一次过期回收站，不阻塞启动。失败只记日志。
 fn spawn_trash_purge(app: &tauri::App) {

@@ -1,6 +1,6 @@
 {
   "toolbar": {
-    "import": "Import",
+    "import": "Import Local",
     "importTip": "Pick local images or videos and copy them into the app library",
     "monitor": "Monitor",
     "watchedTip": "Watch a folder and auto-sync its wallpapers without copying source files"

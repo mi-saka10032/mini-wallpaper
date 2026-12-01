@@ -195,7 +195,7 @@ const SortableCollectionList: React.FC<SortableCollectionListProps> = memo(
           </SortableContext>
           <DragOverlay dropAnimation={null}>
             {activeCollection ? (
-              <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-sm shadow-lg">
+              <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-sm fluent-shadow">
                 {(() => {
                   const { Icon, className } = collectionIcon(activeCollection);
                   return <Icon className={cn("size-4 shrink-0", className)} />;

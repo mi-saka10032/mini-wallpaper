@@ -4,7 +4,7 @@
 > **关联代码**: `services/watched_folder_service.rs`（`VideoThumbSource` / `SyncReport.new_videos`）、`services/wallpaper_service.rs`（`set_thumb_path`）、`events.rs`（`VideoThumbnailReadyPayload`）、`api/event.ts` + `pages/main/App.tsx`（前端监听）
 > **适用系统**: Windows（Media Foundation）；macOS / Linux 为空实现（`thumb_path` 保持 None，前端显示默认视频封面）
 > **最后更新**: 2026-12-01
-> **关联文档**: `windows/NATIVE_RENDERER_TECH_DOC.md`（桌面视频渲染用 NV12 + D3D11，本模块刻意走不同路径，理由见 §3.2）
+> **关联文档**: `NATIVE_RENDERER_TECH_DOC.md`（桌面视频渲染用 NV12 + D3D11，本模块刻意走不同路径，理由见 §3.2）
 
 ---
 

@@ -9,7 +9,7 @@ import { INTERVAL_PRESETS } from "@/hooks/useMonitorConfig";
 export function useMonitorSettings() {
   // Store
   const configs = useMonitorConfigStore((s) => s.configs);
-  const syncMonitors = useMonitorConfigStore((s) => s.syncMonitors);
+  const fetchConfigs = useMonitorConfigStore((s) => s.fetchConfigs);
   const loading = useMonitorConfigStore((s) => s.loading);
   const collections = useCollectionStore((s) => s.collections);
   const fetchCollections = useCollectionStore((s) => s.fetchCollections);
@@ -81,8 +81,8 @@ export function useMonitorSettings() {
   }, [selectedConfig]);
 
   const handleRefresh = useCallback(() => {
-    syncMonitors();
-  }, [syncMonitors]);
+    void fetchConfigs();
+  }, [fetchConfigs]);
 
   return {
     loading,

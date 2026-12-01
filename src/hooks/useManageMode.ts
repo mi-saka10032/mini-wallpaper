@@ -2,12 +2,17 @@ import { useCallback, useRef, useState } from "react";
 import { useWallpaperStore } from "@/stores/wallpaperStore";
 import type { Wallpaper } from "@/api/config";
 import { addWallpapers, removeWallpapers } from "@/api/collectionWallpaper";
+import { untagWallpapers } from "@/api/tag";
 
 export interface UseManageModeOptions {
   isCollectionView: boolean;
   collectionId: number | null;
   /** 监听夹：成员由目录扫描独占，删除必须走「源文件进回收站 + 硬删」而非解除关联 */
   isWatchedCollection?: boolean;
+  /** 标签夹：成员由标签实时求值，「移除」等价于摘掉该标签 */
+  isTagCollection?: boolean;
+  /** 标签夹绑定的 tag id（从 rule_json 解析），移除时使用 */
+  tagId?: number | null;
   onManageModeChange?: (active: boolean) => void;
 }
 
@@ -15,11 +20,12 @@ export function useManageMode({
   isCollectionView,
   collectionId,
   isWatchedCollection = false,
+  isTagCollection = false,
+  tagId = null,
   onManageModeChange,
 }: UseManageModeOptions) {
   const deleteWallpapers = useWallpaperStore((s) => s.deleteWallpapers);
 
-  // 管理模式 + 选中状态
   const [manageMode, setManageMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -69,6 +75,10 @@ export function useManageMode({
         // 只解除关联会让下次扫描把文件重新收进来；必须删源文件 + 硬删记录。
         const ids = [...pendingRemovalsRef.current, ...pendingDeletionsRef.current];
         if (ids.length > 0) await deleteWallpapers(ids);
+      } else if (isTagCollection && tagId !== null) {
+        // 标签夹成员由标签实时求值：移除 = 摘掉这些壁纸的该标签。
+        const ids = [...pendingRemovalsRef.current, ...pendingDeletionsRef.current];
+        if (ids.length > 0) await untagWallpapers(ids, [tagId]);
       } else if (
         isCollectionView &&
         collectionId !== null &&
@@ -96,6 +106,8 @@ export function useManageMode({
   }, [
     isCollectionView,
     isWatchedCollection,
+    isTagCollection,
+    tagId,
     collectionId,
     deleteWallpapers,
     onManageModeChange,
@@ -159,6 +171,8 @@ export function useManageMode({
     try {
       if (isWatchedCollection) {
         await deleteWallpapers(ids);
+      } else if (isTagCollection && tagId !== null) {
+        await untagWallpapers(ids, [tagId]);
       } else if (isCollectionView && collectionId !== null) {
         await removeWallpapers(collectionId, ids);
       } else {
@@ -177,6 +191,8 @@ export function useManageMode({
     deleteWallpapers,
     isCollectionView,
     isWatchedCollection,
+    isTagCollection,
+    tagId,
     collectionId,
     beginSubmit,
     endSubmit,

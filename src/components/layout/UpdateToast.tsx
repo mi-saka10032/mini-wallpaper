@@ -72,7 +72,7 @@ const UpdateToast: FC = memo(() => {
     <div
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      className="absolute right-2 top-11 z-50 w-64 animate-in fade-in slide-in-from-top-2 duration-200 rounded-lg border border-border/50 bg-popover/95 p-3 backdrop-blur-sm fluent-shadow-lg"
+      className="absolute right-2 top-11 z-50 w-64 animate-in fade-in duration-150 rounded-lg border border-border/50 bg-popover p-3 fluent-shadow"
     >
       <div className="flex items-start gap-2.5">
         <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />

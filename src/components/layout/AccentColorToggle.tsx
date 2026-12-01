@@ -122,22 +122,14 @@ const AccentColorToggle: React.FC = () => {
                   type="button"
                   onClick={() => handlePresetClick(preset.id)}
                   className={cn(
-                    "group relative flex size-7 items-center justify-center rounded-full transition-[transform,box-shadow] duration-200",
-                    "ring-offset-background hover:scale-110",
+                    "group relative flex size-7 items-center justify-center rounded-full transition-[box-shadow] duration-150",
+                    "ring-offset-background",
                     isActive && "ring-2 ring-ring ring-offset-2",
                   )}
                   style={{ backgroundColor: previewColor }}
                   title={t(preset.label)}
                 >
-                  {isActive && (
-                    <Check
-                      className="size-3.5 drop-shadow-sm"
-                      style={{
-                        color: "white",
-                        filter: "drop-shadow(0 1px 1px rgba(0,0,0,0.3))",
-                      }}
-                    />
-                  )}
+                  {isActive && <Check className="size-3.5" style={{ color: "white" }} />}
                 </button>
               );
             })}
@@ -147,8 +139,8 @@ const AccentColorToggle: React.FC = () => {
               type="button"
               onClick={() => setCustomMode(!customMode)}
               className={cn(
-                "relative flex size-7 items-center justify-center rounded-full transition-[transform,box-shadow] duration-200",
-                "border-2 border-dashed border-foreground/25 hover:border-foreground/50 hover:scale-110",
+                "relative flex size-7 items-center justify-center rounded-full transition-[box-shadow,border-color] duration-150",
+                "border-2 border-dashed border-foreground/25 hover:border-foreground/50",
                 "ring-offset-background",
                 isCustomActive && "ring-2 ring-ring ring-offset-2 border-solid",
               )}
@@ -163,10 +155,7 @@ const AccentColorToggle: React.FC = () => {
               title={t("accentColor.custom")}
             >
               {isCustomActive ? (
-                <Check
-                  className="size-3.5"
-                  style={{ color: "white", filter: "drop-shadow(0 1px 1px rgba(0,0,0,0.3))" }}
-                />
+                <Check className="size-3.5" style={{ color: "white" }} />
               ) : (
                 <Plus className="size-3.5 text-muted-foreground" />
               )}

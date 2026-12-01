@@ -1,4 +1,4 @@
-import { Check, Move, Heart, Monitor, ExternalLink, HardDriveDownload } from "lucide-react";
+import { Check, Heart, Move, Monitor } from "lucide-react";
 import { memo, startTransition, useCallback, useMemo, useOptimistic } from "react";
 import { useTranslation } from "react-i18next";
 import { useSortable } from "@dnd-kit/sortable";
@@ -9,7 +9,6 @@ import { useWallpaperCardContextMenu } from "@/components/wallpaper/WallpaperCar
 import { useFavoritesStore } from "@/stores/favoritesStore";
 import { useMonitorsUsingWallpaper } from "@/hooks/useMonitorsUsingWallpaper";
 import type { Wallpaper } from "@/api/config";
-import { TRASH_VIEW_ID } from "@/constants/views";
 
 // ============ 类型定义 ============
 
@@ -102,21 +101,6 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
 
   // 左上角叠加层：选中指示器
   const overlayTopLeft = useMemo(() => {
-    // 回收站视图下标记来源：本地导入物理删除 / 监听源文件进系统回收站
-    if (activeId === TRASH_VIEW_ID && !manageMode) {
-      return (
-        <div
-          className="absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded-full bg-black/40 text-white/90 backdrop-blur-sm"
-          title={wallpaper.is_external === 1 ? t("trash.externalPurge") : t("trash.localPurge")}
-        >
-          {wallpaper.is_external === 1 ? (
-            <ExternalLink className="size-3" />
-          ) : (
-            <HardDriveDownload className="size-3" />
-          )}
-        </div>
-      );
-    }
     if (manageMode && selected) {
       return (
         <div className="absolute left-1.5 top-1.5 z-10 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
@@ -136,7 +120,7 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
         onClick={handleToggleFavorite}
         title={optimisticFavorite ? t("main.unfavorite") : t("main.favorite")}
         className={cn(
-          "absolute left-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/40 backdrop-blur-sm transition-[background-color,transform] hover:bg-black/60 hover:scale-110 active:scale-95",
+          "absolute left-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/40 backdrop-blur-sm transition-colors hover:bg-black/60",
           optimisticFavorite
             ? "opacity-100 text-red-500"
             : "text-white/90 opacity-0 group-hover:opacity-100",
@@ -145,15 +129,7 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
         <Heart className={cn("size-3.5", optimisticFavorite && "fill-current")} />
       </button>
     );
-  }, [
-    activeId,
-    manageMode,
-    selected,
-    optimisticFavorite,
-    handleToggleFavorite,
-    t,
-    wallpaper.is_external,
-  ]);
+  }, [manageMode, selected, optimisticFavorite, handleToggleFavorite]);
 
   const overlayBottomRight = useMemo(() => {
     if (!sortable) return null;
@@ -201,6 +177,7 @@ const WallpaperCardContent: React.FC<WallpaperCardProps & { style?: React.CSSPro
         !manageMode && monitorsInUse.length > 0 && "border-primary/60 ring-1 ring-primary/25",
         isDragging && "opacity-50 fluent-shadow-lg ring-1 ring-primary/40",
       )}
+      renameDisabled={manageMode || sortable}
       onClick={(e) => {
         if (!isDragging) onClick(wallpaper, index, e);
       }}
@@ -224,6 +201,7 @@ export const WallpaperCard = memo(WallpaperCardContent, (prev, next) => {
     prev.manageMode === next.manageMode &&
     prev.selected === next.selected &&
     prev.isCollectionView === next.isCollectionView &&
+    prev.isWatchedCollection === next.isWatchedCollection &&
     prev.onClick === next.onClick &&
     prev.onDelete === next.onDelete &&
     prev.onAddToCollection === next.onAddToCollection

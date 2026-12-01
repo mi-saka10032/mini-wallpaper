@@ -39,6 +39,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { toast } from "@/components/ui/toast";
 import { TRASH_VIEW_ID } from "@/constants/views";
 import { UI_EVENTS } from "@/constants/uiEvents";
 import {
@@ -52,8 +53,8 @@ import { listWatchedFolders, removeWatchedFolder } from "@/api/watchedFolder";
 import { memo, type FC } from "react";
 
 import CollectionSection from "./CollectionSection";
-const SmartCollectionDialog = lazy(() => import("@/components/wallpaper/SmartCollectionDialog"));
-const TagCollectionDialog = lazy(() => import("@/components/wallpaper/TagCollectionDialog"));
+const SmartCollectionDialog = lazy(() => import("@/components/collection/SmartCollectionDialog"));
+const TagCollectionDialog = lazy(() => import("@/components/collection/TagCollectionDialog"));
 
 interface SidebarProps {
   activeId: number;
@@ -108,12 +109,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     (event: DragEndEvent) => {
       setActiveSection(null);
       const { active, over } = event;
-      if (
-        !over ||
-        !isGroupDragId(active.id) ||
-        !isGroupDragId(active.id) ||
-        active.id === over.id
-      ) {
+      if (!over || !isGroupDragId(active.id) || !isGroupDragId(over.id) || active.id === over.id) {
         return;
       }
       const source = String(active.id).slice("group:".length) as SectionKind;
@@ -173,26 +169,34 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dialogMode, dialogValue, dialogTarget, createCollection, renameCollection]);
 
-  // 删除确认
+  // 删除确认：三种夹的后端语义不同，异常统一兜底并保证弹窗关闭
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return;
-    if (activeId === deleteTarget.id) {
-      onActiveIdChange(0);
+    const target = deleteTarget;
+    try {
+      if (activeId === target.id) {
+        onActiveIdChange(0);
+      }
+      if (target.kind === "tag") {
+        await useCollectionStore.getState().deleteTagCollection(target.id);
+      } else if (target.kind === "watched") {
+        // 监听夹必须走「移除监听」级联清理 task / 源文件 / DB，
+        // 直接 deleteCollection 会留下孤儿 task 与源文件。
+        const folders = await listWatchedFolders();
+        const folder = folders.find((f) => f.collection_id === target.id);
+        if (!folder) {
+          toast.error(t("watched.removeNotFound"));
+          return;
+        }
+        await removeWatchedFolder(folder.id);
+      } else {
+        await deleteCollection(target.id);
+      }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setDeleteTarget(null);
     }
-    const deleteTagCollection = useCollectionStore.getState().deleteTagCollection;
-    if (deleteTarget.kind === "tag") {
-      await deleteTagCollection(deleteTarget.id);
-    } else if (deleteTarget.kind === "watched") {
-      // 监听夹必须走「移除监听」级联清理 task / 源文件 / DB，
-      // 直接 deleteCollection 会留下孤儿 task 与源文件。
-      const folders = await listWatchedFolders();
-      const folder = folders.find((f) => f.collection_id === deleteTarget.id);
-      if (!folder) throw new Error(t("watched.removeNotFound"));
-      await removeWatchedFolder(folder.id);
-    } else {
-      await deleteCollection(deleteTarget.id);
-    }
-    setDeleteTarget(null);
   }, [deleteTarget, activeId, onActiveIdChange, deleteCollection, t]);
 
   const toggleNormal = useCallback(() => {
@@ -389,7 +393,7 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
         </SortableContext>
         <DragOverlay dropAnimation={null}>
           {activeSection ? (
-            <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-xs font-medium uppercase tracking-wide shadow-lg">
+            <div className="flex items-center gap-1.5 rounded-md border border-primary/30 bg-primary-hover-deep px-3 py-1.5 text-xs font-medium uppercase tracking-wide fluent-shadow">
               {(() => {
                 const { Icon, label } = sectionMeta[activeSection];
                 return (
@@ -459,13 +463,23 @@ const Sidebar: FC<SidebarProps> = memo(({ activeId, onActiveIdChange }) => {
         </DialogContent>
       </Dialog>
 
-      {/* 删除确认 Dialog */}
+      {/* 删除确认 Dialog：三类收藏夹的删除语义不同，需差异化提示 */}
       <AlertDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("sidebar.deleteConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleteTarget?.kind === "watched"
+                ? t("sidebar.deleteWatchedConfirmTitle")
+                : deleteTarget?.kind === "tag"
+                  ? t("sidebar.deleteTagConfirmTitle")
+                  : t("sidebar.deleteConfirmTitle")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("sidebar.deleteConfirmDesc", { name: deleteTarget?.name })}
+              {deleteTarget?.kind === "watched"
+                ? t("sidebar.deleteWatchedConfirmDesc", { name: deleteTarget.name })
+                : deleteTarget?.kind === "tag"
+                  ? t("sidebar.deleteTagConfirmDesc", { name: deleteTarget.name })
+                  : t("sidebar.deleteConfirmDesc", { name: deleteTarget?.name })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

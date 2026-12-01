@@ -1,7 +1,9 @@
 {
   "toolbar": {
     "import": "Import",
-    "monitor": "Monitor"
+    "importTip": "Pick local images or videos and copy them into the app library",
+    "monitor": "Monitor",
+    "watchedTip": "Watch a folder and auto-sync its wallpapers without copying source files"
   },
   "theme": {
     "light": "Light",
@@ -27,11 +29,17 @@
     "cancel": "Cancel",
     "deleteConfirmTitle": "Delete Collection",
     "deleteConfirmDesc": "Are you sure you want to delete collection \"{{name}}\"? Wallpapers inside will not be removed.",
+    "deleteWatchedConfirmTitle": "Remove Watched Folder",
+    "deleteWatchedConfirmDesc": "Remove watched folder \"{{name}}\"? The collection and its wallpaper records will be cleared. Source files on disk will not be deleted.",
+    "deleteTagConfirmTitle": "Delete Tag Collection",
+    "deleteTagConfirmDesc": "Delete tag collection \"{{name}}\"? The tag \"{{name}}\" will also be deleted, tagged wallpapers will lose this tag, and any smart collection rules referencing it will be cleaned up. Wallpaper files will not be deleted.",
     "builtinFavorites": "My Favorites",
     "newManualCollection": "New Collection",
     "newSmartCollection": "New Smart Collection",
     "editRule": "Edit Rule",
-    "trash": "Recycle Bin"
+    "trash": "Recycle Bin",
+    "dragGroup": "Drag to reorder sections",
+    "add": "Add to {{section}}"
   },
   "main": {
     "selected": "{{count}} selected",
@@ -45,7 +53,10 @@
     "manageWallpapers": "Manage",
     "importing": "Importing...",
     "emptyCollection": "Click \"Add Wallpaper\" to pick from your library",
-    "emptyAll": "Click \"Import\" to add wallpapers",
+    "emptyAll": "Click \"Import Local\" to add wallpapers",
+    "emptySmart": "Click \"Edit Rule\" to automatically match wallpapers from your library",
+    "emptyTag": "Tag wallpapers to collect them here automatically",
+    "emptyWatched": "Save wallpaper files into the watched folder to collect them automatically",
     "total": "{{count}} items",
     "selectedTotal": "{{selected}} / {{total}} selected",
     "orderModified": "· Order changed, click Done to save",
@@ -58,7 +69,7 @@
     "cancelConfirmKeep": "Keep Editing",
     "sortWallpapers": "Sort",
     "localNoSort": "Local: no sorting",
-    "smartNoSort": "Smart: no sorting",
+    "smartNoSort": "Smart collection: no sorting, no removal",
     "sortModeHint": "Drag cards to reorder",
     "save": "Save",
     "removeFromCollection": "Remove from Collection",

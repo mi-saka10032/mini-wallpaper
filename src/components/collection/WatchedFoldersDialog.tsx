@@ -85,8 +85,8 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
       // 两个 Dialog 不在同一层级，避免遮罩叠加导致点击穿透。
       onClose();
       onAdded(result, elapsedMs);
-    } catch (e) {
-      toast.error(String(e));
+    } catch {
+      // invoke() 已自动 toast，这里不再重复提示
     } finally {
       setImporting(false);
       setBusy(false);
@@ -118,8 +118,8 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
       try {
         await removeWatchedFolder(folder.id);
         await refresh();
-      } catch (e) {
-        toast.error(String(e));
+      } catch {
+        // invoke() 已自动 toast，这里不再重复提示
       } finally {
         setBusy(false);
       }
@@ -135,8 +135,8 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
         try {
           await setWatchedEnabled({ id: folder.id, enabled });
           await refresh();
-        } catch (e) {
-          toast.error(String(e));
+        } catch {
+          // invoke() 已自动 toast，这里不再重复提示
           await refresh();
         } finally {
           setBusy(false);
@@ -154,8 +154,8 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
         try {
           await setWatchedInterval({ id: folder.id, intervalMs: ms });
           await refresh();
-        } catch (e) {
-          toast.error(String(e));
+        } catch {
+          // invoke() 已自动 toast，这里不再重复提示
           await refresh();
         } finally {
           setBusy(false);
@@ -184,7 +184,7 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
           <p className="py-6 text-center text-sm text-muted-foreground">{t("watched.empty")}</p>
         )}
         {optimisticFolders.map((folder) => (
-          <div key={folder.id} className="rounded-md border border-border/60 p-2.5 text-sm">
+          <div key={folder.id} className="rounded-md border border-border/50 p-2.5 text-sm">
             <div className="flex items-center gap-2">
               <span
                 className={cn(
@@ -225,7 +225,7 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
                 </Button>
               </PopConfirm>
             </div>
-            <div className="mt-2 flex items-center gap-3 border-t border-border/40 pt-2">
+            <div className="mt-2 flex items-center gap-3 border-t border-border/50 pt-2">
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Switch
                   checked={folder.enabled}

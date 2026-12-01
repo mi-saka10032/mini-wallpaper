@@ -14,6 +14,7 @@ import { publish, Signal } from "@/stores/pubsubStore";
 import { useCollectionStore } from "@/stores/collectionStore";
 import { setActiveView, syncWatchedFolder, WATCHED_PATH_INVALID } from "@/api/watchedFolder";
 import { toast } from "@/components/ui/toast";
+import { LIBRARY_VIEW_ID } from "@/constants/views";
 
 // 从 config 中 re-export Wallpaper 类型，方便外部使用
 export type { Wallpaper } from "@/api/config";
@@ -104,7 +105,7 @@ const EMPTY_IMPORT_RESULT: ImportResult = {
 /** 拉取当前视图的壁纸列表；前后两次 fetch 都走它，保证口径一致 */
 async function fetchViewList(activeId: number): Promise<Wallpaper[]> {
   // 负值视图（显示器设置 / 回收站）不由本 store 负责，调用方已提前返回
-  return activeId === 0 ? fetchAllWallpapers() : getCollectionWallpapers(activeId);
+  return activeId === LIBRARY_VIEW_ID ? fetchAllWallpapers() : getCollectionWallpapers(activeId);
 }
 
 /**
@@ -115,7 +116,7 @@ async function fetchViewList(activeId: number): Promise<Wallpaper[]> {
 async function fetchViewData(activeId: number): Promise<Wallpaper[] | null> {
   if (activeId < 0) return null;
   const isWatched =
-    activeId > 0 &&
+    activeId > LIBRARY_VIEW_ID &&
     useCollectionStore.getState().collections.find((c) => c.id === activeId)?.kind === "watched";
   if (isWatched) await syncWatchedFolder(activeId);
   return fetchViewList(activeId);
@@ -125,7 +126,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
   wallpapers: [],
   loading: false,
   supportedExtensions: [],
-  activeId: 0,
+  activeId: LIBRARY_VIEW_ID,
   viewWallpapers: [],
   watchedImporting: false,
   viewLoadingReason: null,
@@ -149,9 +150,11 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
 
   fetchWallpapers: async () => {
     const list = await fetchAllWallpapers();
-    // activeId === 0 时 wallpapers 就是当前视图，同步更新避免两份数据不一致
+    // activeId 为本地壁纸时 wallpapers 就是当前视图，同步更新避免两份数据不一致
     set((state) =>
-      state.activeId === 0 ? { wallpapers: list, viewWallpapers: list } : { wallpapers: list },
+      state.activeId === LIBRARY_VIEW_ID
+        ? { wallpapers: list, viewWallpapers: list }
+        : { wallpapers: list },
     );
     // 视频抽帧只在两个入口：本地导入后立刻抽、进监听夹时双 fetch 补漏。
     // 这里不再补漏——监听写入刻意不抽帧，若在此触发会让新增目录瞬间卡 UI。
@@ -169,8 +172,8 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
     const activeId = get().activeId;
     // 负值视图（回收站 / 显示器设置）下 refreshView 直接返回，但全局基础缓存
     // 仍要对齐：恢复 / 清空都发生在回收站视图，picker 依赖这份列表。
-    // activeId === 0 时 fetchWallpapers 会同时写入 viewWallpapers，一次查询足矣。
-    if (activeId <= 0) {
+    // activeId 为本地壁纸时 fetchWallpapers 会同时写入 viewWallpapers，一次查询足矣。
+    if (activeId <= LIBRARY_VIEW_ID) {
       await get().fetchWallpapers();
       return;
     }
@@ -184,7 +187,7 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
     // 只有监听夹的 refresh 需要全屏遮罩（同步 + 抽帧可能耗时）；
     // 本地库 / 普通夹 / 智能夹只拉一次，短暂加载不该闪遮罩。
     const isWatchedView =
-      activeId > 0 &&
+      activeId > LIBRARY_VIEW_ID &&
       useCollectionStore
         .getState()
         .collections.some((c) => c.id === activeId && c.kind === "watched");
@@ -199,14 +202,18 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
       // 响应回来时若已不是最新请求（用户又切了视图），丢弃本次结果
       if (seq !== viewRequestSeq) return;
       if (list === null) return;
-      set(activeId === 0 ? { wallpapers: list, viewWallpapers: list } : { viewWallpapers: list });
+      set(
+        activeId === LIBRARY_VIEW_ID
+          ? { wallpapers: list, viewWallpapers: list }
+          : { viewWallpapers: list },
+      );
     } catch (err) {
       const message = typeof err === "string" ? err : ((err as Error)?.message ?? String(err));
       if (message.includes(WATCHED_PATH_INVALID)) {
         set({ viewLoadingReason: null });
         // 进入夹/刷新时才发现路径失效：toast + 强制回本地壁纸栏 + 刷新夹列表。
         toast.error(i18n.t("watched.pathInvalid"));
-        void useWallpaperStore.getState().setActiveId(0);
+        void useWallpaperStore.getState().setActiveId(LIBRARY_VIEW_ID);
         publish([Signal.VIEW, Signal.COLLECTIONS]);
         return;
       }

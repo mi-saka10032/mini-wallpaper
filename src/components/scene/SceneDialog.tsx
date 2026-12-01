@@ -133,23 +133,23 @@ const SceneDialog: FC = memo(() => {
           <Monitor className="size-3.5 shrink-0 text-primary" />
           <span className="truncate">{t("scene.monitor", { id: monitor.monitorId })}</span>
         </div>
-        <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11px]">
+        <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
           <span className="text-muted-foreground">{t("scene.wallpaper")}</span>
-          <span className="truncate text-foreground/80">{wallpaperName(monitor.wallpaperId)}</span>
+          <span className="truncate text-foreground">{wallpaperName(monitor.wallpaperId)}</span>
           {boundCollection && (
             <>
               <span className="text-muted-foreground">{t("scene.collection")}</span>
-              <span className="truncate text-foreground/80">{boundCollection}</span>
+              <span className="truncate text-foreground">{boundCollection}</span>
             </>
           )}
           <span className="text-muted-foreground">{t("scene.fitMode")}</span>
-          <span className="text-foreground/80">{monitor.fitMode}</span>
+          <span className="text-foreground">{monitor.fitMode}</span>
           <span className="text-muted-foreground">{t("scene.playMode")}</span>
-          <span className="text-foreground/80">
+          <span className="text-foreground">
             {monitor.playMode === "random" ? t("monitor.random") : t("monitor.sequential")}
           </span>
           <span className="text-muted-foreground">{t("scene.interval")}</span>
-          <span className="text-foreground/80">
+          <span className="text-foreground">
             {formatInterval(monitor.playInterval, t)}
             <span className="ml-1.5 text-muted-foreground">
               · {monitor.isEnabled ? t("scene.enabled") : t("scene.paused")}
@@ -162,18 +162,18 @@ const SceneDialog: FC = memo(() => {
 
   return (
     <DialogContent className="gap-0 overflow-hidden rounded-xl border-border/50 p-0 sm:max-w-[860px]">
-      <div className="border-b border-border/40 px-6 py-3">
+      <div className="border-b border-border/50 px-6 py-3">
         <DialogTitle className="flex items-center gap-2 text-base font-semibold">
           <Layers className="size-4 text-primary" />
           {t("scene.title")}
         </DialogTitle>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{t("scene.desc")}</p>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t("scene.desc")}</p>
       </div>
 
       {/* 固定高度 + 两栏各自 min-h-0/overflow，内容再多也不会撑破弹窗 */}
       <div className="flex h-[560px] max-h-[70vh]">
         {/* ===== 左：当前桌面状态 + 保存 ===== */}
-        <div className="flex min-w-0 flex-1 flex-col border-r border-border/40">
+        <div className="flex min-w-0 flex-1 flex-col border-r border-border/50">
           <div className="flex items-center justify-between px-5 pt-4 pb-2">
             <h3 className="text-sm font-medium text-foreground">{t("scene.currentTitle")}</h3>
             <Button
@@ -186,17 +186,17 @@ const SceneDialog: FC = memo(() => {
               <RefreshCw className="size-3.5" />
             </Button>
           </div>
-          <div className="mx-5 rounded-lg border border-border/50 bg-card px-3 py-2 text-[11px]">
+          <div className="mx-5 rounded-lg border border-border/50 bg-card px-3 py-2 text-xs">
             <div className="flex flex-wrap gap-x-4 gap-y-1">
               <span className="text-muted-foreground">
                 {t("scene.displayMode")}：
-                <span className="text-foreground/80">
+                <span className="text-foreground">
                   {current ? displayModeLabel(current.displayMode) : "—"}
                 </span>
               </span>
               <span className="text-muted-foreground">
                 {t("scene.volume")}：
-                <span className="text-foreground/80">{current?.globalVolume ?? "—"}</span>
+                <span className="text-foreground">{current?.globalVolume ?? "—"}</span>
               </span>
             </div>
           </div>
@@ -212,7 +212,7 @@ const SceneDialog: FC = memo(() => {
           </div>
 
           {/* 保存区固定在左栏底部，不随列表滚动 */}
-          <div className="space-y-2 border-t border-border/40 px-5 py-3">
+          <div className="space-y-2 border-t border-border/50 px-5 py-3">
             <h3 className="text-sm font-medium text-foreground">{t("scene.saveTitle")}</h3>
             <div className="flex gap-2">
               <Input
@@ -230,7 +230,7 @@ const SceneDialog: FC = memo(() => {
                 {t("scene.save")}
               </Button>
             </div>
-            <p className="text-[11px] text-muted-foreground">{t("scene.overwriteHint")}</p>
+            <p className="text-xs text-muted-foreground">{t("scene.overwriteHint")}</p>
           </div>
         </div>
 
@@ -271,7 +271,7 @@ const SceneDialog: FC = memo(() => {
                     <div className="flex items-center gap-1.5">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-medium text-foreground">{scene.name}</p>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {t("scene.monitorCount", { count: scene.state.monitors.length })}
                         </p>
                       </div>

@@ -1,6 +1,5 @@
 //! WndProc 子类化基础设施
 //!
-//! 仅 24H2+ ModernStrategy 使用。
 //! 通过替换窗口过程拦截 WM_NCCALCSIZE 消息，强制 NC 区域为 0，
 //! 消除 DWM 在 SetParent 后注入的隐藏边框。
 //!
@@ -65,7 +64,7 @@ pub(crate) fn register_subclass(hwnd: HWND, original_proc: isize) {
 /// - 移除映射 —— HWND 被系统回收复用后，残留表项会让新窗口的消息 transmute
 ///   成已失效的函数指针并调用，即野指针跳转；同时避免 map 随窗口重建无界增长。
 ///
-/// 未注册过该 HWND（LegacyStrategy 不做子类化）时静默返回。
+/// 未注册过该 HWND 时静默返回。
 pub(crate) fn restore_and_unregister(hwnd: HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWL_WNDPROC};
 

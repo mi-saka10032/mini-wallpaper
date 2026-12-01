@@ -94,7 +94,6 @@
     "refresh": "Refresh wallpapers",
     "importImported": "{{count}} imported",
     "importSkippedUnsupported": "{{count}} unsupported format",
-    "importSkippedBySize": "{{count}} too large",
     "importSummarySeparator": ", ",
     "importFailed": "Import failed: {{reason}}",
     "importNothing": "No importable files",
@@ -402,8 +401,8 @@
     "desc": "Save the current desktop state and switch back with one click. Only references and settings are saved, never the wallpaper files.",
     "currentTitle": "Current desktop state",
     "refresh": "Refresh",
-    "displayMode": "Multi-monitor",
-    "volume": "Video volume",
+    "displayModeValue": "Multi-monitor: {{value}}",
+    "volumeValue": "Video volume: {{value}}",
     "monitor": "Monitor {{id}}",
     "wallpaper": "Wallpaper",
     "collection": "Collection",
@@ -430,9 +429,12 @@
     "delete": "Delete",
     "confirmRename": "Save name",
     "appliedOk": "Applied \"{{name}}\" to {{count}} monitors",
-    "appliedPartial": "Applied \"{{name}}\" with some items skipped",
+    "appliedPartial": "Applied \"{{name}}\" with some items skipped: {{reasons}}",
     "renamed": "Renamed",
-    "deleted": "Scene deleted"
+    "deleted": "Scene deleted",
+    "deleteConfirmTitle": "Delete this scene?",
+    "deleteConfirmDesc": "\"{{name}}\" will be permanently removed.",
+    "skippedSeparator": "; "
   },
   "watched": {
     "title": "Watched Folders",

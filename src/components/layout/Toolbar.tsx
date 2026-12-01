@@ -1,13 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { FolderSync, Monitor, Plus, Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { UI_EVENTS } from "@/constants/uiEvents";
 import { SETTINGS_VIEW_ID } from "@/constants/views";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useImportFeedback } from "@/hooks/useImportFeedback";
 import { useWallpaperStore } from "@/stores/wallpaperStore";
+import { useDialogStore } from "@/stores/dialogStore";
 import type { AddWatchedFolderResult } from "@/api/config";
 import WindowControls from "./WindowControls";
 import ThemeToggle from "./ThemeToggle";
@@ -30,14 +30,9 @@ const Toolbar: React.FC<ToolbarProps> = ({ onActiveIdChange }) => {
   const { notify, notifyError } = useImportFeedback();
 
   // 监听目录弹窗与名称确认弹窗互相独立：新增成功后先关前者，再开后者。
-  const [watchedOpen, setWatchedOpen] = useState(false);
-
-  // Sidebar 监听夹组的 + 复用本组件持有的目录监听弹窗
-  useEffect(() => {
-    const open = () => setWatchedOpen(true);
-    window.addEventListener(UI_EVENTS.OPEN_WATCHED_DIALOG, open);
-    return () => window.removeEventListener(UI_EVENTS.OPEN_WATCHED_DIALOG, open);
-  }, []);
+  // 开关放 store：侧边栏监听夹组的 + 与工具栏按钮共用同一个状态。
+  const watchedOpen = useDialogStore((s) => s.watchedFoldersOpen);
+  const setWatchedOpen = useDialogStore((s) => s.setWatchedFoldersOpen);
   const [nameOpen, setNameOpen] = useState(false);
   const [created, setCreated] = useState<{
     id: number;

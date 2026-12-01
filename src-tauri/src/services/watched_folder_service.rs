@@ -28,7 +28,10 @@ use serde::Serialize;
 use crate::entities::{
     collection, collection_wallpaper, monitor_config, wallpaper, wallpaper_tag, watched_folder,
 };
+use crate::platform::display_path;
 use crate::services::wallpaper_service;
+use crate::utils::concurrency::import_concurrency;
+use crate::utils::fs::ensure_dir;
 use crate::utils::time::now_str;
 
 /// 目录失效时上抛给前端的可识别错误（toast + activeId=0 + 刷新 collections）。
@@ -68,7 +71,7 @@ impl From<watched_folder::Model> for WatchedFolderView {
     fn from(m: watched_folder::Model) -> Self {
         Self {
             id: m.id,
-            path: crate::platform::display_path(&m.path),
+            path: display_path(&m.path),
             name: m.name,
             collection_id: m.collection_id,
             valid: m.valid,
@@ -319,7 +322,7 @@ struct SyncGuard<'a> {
 
 impl<'a> SyncGuard<'a> {
     fn acquire(set: &'a std::sync::Mutex<HashSet<i32>>, id: i32) -> Option<Self> {
-        let mut guard = set.lock().unwrap();
+        let mut guard = set.lock().unwrap_or_else(|p| p.into_inner());
         if !guard.insert(id) {
             return None;
         }
@@ -329,7 +332,10 @@ impl<'a> SyncGuard<'a> {
 
 impl Drop for SyncGuard<'_> {
     fn drop(&mut self) {
-        self.set.lock().unwrap().remove(&self.id);
+        self.set
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
     }
 }
 
@@ -463,7 +469,7 @@ pub async fn sync_folder(
     // 目录扫描是纯同步 syscall（每文件 is_file + metadata），占住 tokio worker
     // 会拖慢其它 command；挪到 blocking 线程池。
     let scan_path = PathBuf::from(&folder.path);
-    let entries = tauri::async_runtime::spawn_blocking(move || scan_directory(&scan_path))
+    let entries = tokio::task::spawn_blocking(move || scan_directory(&scan_path))
         .await
         .context("目录扫描任务被取消")??;
 
@@ -538,7 +544,7 @@ pub async fn sync_folder(
                 let result = generate_thumbnail_file(thumbnails_dir, id, &entry).await;
                 (id, result)
             })
-            .buffer_unordered(crate::utils::concurrency::import_concurrency())
+            .buffer_unordered(import_concurrency())
             .collect()
             .await;
         for (id, result) in results {
@@ -609,8 +615,8 @@ async fn generate_thumbnail_file(
     let source = PathBuf::from(&entry.path);
     let target = thumb_path.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
-        wallpaper_service::ensure_dir(
+    tokio::task::spawn_blocking(move || {
+        ensure_dir(
             target
                 .parent()
                 .ok_or_else(|| anyhow!("缩略图路径没有父目录: {target:?}"))?,
@@ -681,39 +687,6 @@ async fn delete_watched_row<C: ConnectionTrait>(txn: &C, model: &wallpaper::Mode
         .exec(txn)
         .await?;
     wallpaper::Entity::delete_by_id(model.id).exec(txn).await?;
-    Ok(())
-}
-
-// ==================== 源文件移出（P6 链路 / P7 Windows 实现） ====================
-
-/// 把监听目录里的源文件移入回收站的统一 port（异步，Windows 侧内部 spawn_blocking）。
-///
-/// - Windows：`SHFileOperationW` + `FOF_ALLOWUNDO`，双 NUL 结尾路径，进系统回收站。
-/// - 非 Windows：移到 app data 的 `watched-trash/`（可逆、模拟回收站），
-///   使 macOS 能完整验证「删除 → 硬删 DB → 同步严格性」而不真删文件。
-///
-/// 应用**不负责**从系统回收站还原；用户手动还原后由扫描当新增重新收录。
-#[cfg(not(target_os = "windows"))]
-pub async fn recycle_source_file(trash_dir: &Path, path: &Path) -> Result<()> {
-    std::fs::create_dir_all(trash_dir)?;
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown");
-    let dest = trash_dir.join(format!("{}_{}", uuid::Uuid::new_v4(), name));
-    std::fs::rename(path, &dest).with_context(|| format!("移出源文件失败: {path:?}"))?;
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-pub async fn recycle_source_file(_trash_dir: &Path, path: &Path) -> Result<()> {
-    let path = path.to_path_buf();
-    // SHFileOperationW 会等待 Shell 响应，不能占着 tokio worker。
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::platform::windows::recycle_bin::recycle_file(&path)
-    })
-    .await
-    .context("回收站阻塞任务被取消")??;
     Ok(())
 }
 

@@ -2,6 +2,8 @@ use sea_orm::entity::prelude::*;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 
+use crate::utils::time::now_str;
+
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "collections")]
 pub struct Model {
@@ -37,7 +39,7 @@ impl ActiveModelBehavior for ActiveModel {
     where
         C: ConnectionTrait,
     {
-        let now = crate::utils::time::now_str();
+        let now = now_str();
         if insert {
             // 仅 NotSet 时填充，保留调用方显式 Set 的测试哨兵值
             if self.created_at.is_not_set() {

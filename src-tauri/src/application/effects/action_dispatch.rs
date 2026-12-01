@@ -6,9 +6,7 @@
 //! （如 `switch_to_adjacent_wallpaper` / `manage_carousel_timer`），
 //! 本文件**零业务重复**。
 //!
-//! 所有方法通过 `impl TaskRegistry` 跨文件实现，与
-//! `setting_effects` / `deletion_effects` / `task_lifecycle` 同级，
-//! 天然拥有 `self.app`、`self.tasks` 等内部状态，零参数透传。
+//! 通过 `AppEffects` 持有 `&AppContext` 与 `&mut TaskRegistry`，集中编排动作副作用。
 //!
 //! ## 调用拓扑
 //!
@@ -41,6 +39,9 @@ use crate::dto::monitor_config_dto::UpsertMonitorConfigRequest;
 use crate::dto::shortcut_dto::Direction;
 use crate::entities::monitor_config;
 use crate::events::{MonitorConfigRefreshedPayload, TypedEmitTo};
+use crate::platform::tray;
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry;
 use crate::services::monitor_config_service;
 
 /// Toast 反馈消息标识。
@@ -81,7 +82,7 @@ impl ToastMessage {
 // dispatcher 会自然落入"目标为空 → warn 跳过"分支。
 #[cfg(target_os = "windows")]
 fn probe_active_device_name() -> Option<String> {
-    crate::platform::windows::monitor_geometry::active_monitor().map(|m| m.device_name)
+    monitor_geometry::active_monitor().map(|m| m.device_name)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -233,7 +234,7 @@ impl AppEffects<'_> {
     /// 直接复用 `platform::tray::show_main_window` 的窗口操作逻辑，
     /// 三方调用方（托盘单击 / 托盘菜单 / Action 派发）共享同一实现。
     fn dispatch_open_main(&self) {
-        crate::platform::tray::show_main_window(&self.app);
+        tray::show_main_window(&self.app);
         info!("[ActionDispatch] 显示主窗口");
     }
 

@@ -7,6 +7,8 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::platform::wallpaper_renderer::ExtendViewport;
+
 // ==================== Trait 定义 ====================
 
 /// 事件 Payload trait：每个 Payload 自带事件名
@@ -158,10 +160,7 @@ impl EventPayload for ExtendViewportPayload {
 
 impl ExtendViewportPayload {
     /// 从物理坐标的 `ExtendViewport` + 目标屏 DPI 构造 CSS 像素 payload。
-    pub fn from_physical(
-        viewport: crate::platform::wallpaper_renderer::ExtendViewport,
-        dpi: u32,
-    ) -> Self {
+    pub fn from_physical(viewport: ExtendViewport, dpi: u32) -> Self {
         let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
         Self {
             offset_x: viewport.offset_x as f64 / scale,
@@ -274,4 +273,17 @@ pub struct VideoThumbnailReadyPayload {
 
 impl EventPayload for VideoThumbnailReadyPayload {
     const EVENT_NAME: &'static str = "video-thumbnail-ready";
+}
+
+/// 监听目录生命周期变化事件（新建 / 移除 / 路径失效清库删夹）
+///
+/// `invalidated_collection_id` 非空表示该夹已被删（失效或手动移除），
+/// 前端据此在 activeId 正指向它时回退本地栏。
+#[derive(Clone, Serialize)]
+pub struct WatchedFoldersChangedPayload {
+    pub invalidated_collection_id: Option<i32>,
+}
+
+impl EventPayload for WatchedFoldersChangedPayload {
+    const EVENT_NAME: &'static str = "watched-folders-changed";
 }

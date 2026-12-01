@@ -7,9 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 与 `DisplayMode::Independent.as_str()` 一致；放在这里是为了让快照层
-/// 不反向依赖渲染契约，也避免每处 Default 各写一份字面量。
-pub const DEFAULT_DISPLAY_MODE: &str = "independent";
+use crate::dto::app_setting_dto::DEFAULT_DISPLAY_MODE;
 
 /// `monitor_configs` 表中**影响壁纸窗口**的字段快照。
 ///
@@ -70,6 +68,7 @@ pub struct ConfigSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconcileScope {
     One(String),
+    #[allow(dead_code)]
     Many(Vec<String>),
     All,
 }
@@ -77,6 +76,7 @@ pub enum ReconcileScope {
 impl ReconcileScope {
     /// 事务写了 0 条（纯 app_setting 变更）或含全局键变更 → `All`；
     /// 1 条 → `One`；多条 → `Many`。排序去重保证派发顺序可预测。
+    #[allow(dead_code)]
     pub fn from_written_monitors(mut ids: Vec<String>, global_changed: bool) -> Self {
         if global_changed || ids.is_empty() {
             return Self::All;

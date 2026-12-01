@@ -9,13 +9,14 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use super::UnifiedWallpaperManager;
 
-#[cfg(target_os = "windows")]
-use crate::platform::windows::desktop_embedder::{self, EmbedPolicy};
-
 use crate::events::{
     DisplayModeChangedPayload, EventPayload, FitModeChangedPayload, MonitorConfigRefreshedPayload,
     TypedEmit, TypedEmitTo, WallpaperChangedPayload, WallpaperClearedPayload,
 };
+#[cfg(target_os = "windows")]
+use crate::platform::windows::desktop_embedder::{self, EmbedPolicy};
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry;
 
 /// 把物理像素矩形换算成 Tauri 建窗所需的逻辑像素。
 ///
@@ -44,7 +45,7 @@ fn logical_rect(x: i32, y: i32, width: u32, height: u32, scale: f64) -> (f64, f6
 /// 每次建窗枚举一次显示器（通常 1~4 块），成本相对建窗可忽略。
 #[cfg(target_os = "windows")]
 fn monitor_scale_factor(monitor_id: &str) -> f64 {
-    crate::platform::windows::monitor_geometry::enumerate_monitors()
+    monitor_geometry::enumerate_monitors()
         .iter()
         .find(|info| info.rect.device_name == monitor_id)
         .map(|info| info.scale_factor())

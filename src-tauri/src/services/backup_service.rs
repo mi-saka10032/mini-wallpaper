@@ -8,14 +8,14 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use crate::utils::progress_io::{ByteProgressFn, ProgressCounter, ProgressWriter};
+
 /// 单次导入允许的 ZIP 条目数。壁纸库远低于此值，但能挡住海量空条目炸弹。
 const MAX_ZIP_ENTRIES: usize = 100_000;
 /// 声明体积不超过该值时不检查压缩比，避免小文本的正常压缩被误伤。
 const COMPRESSION_RATIO_FLOOR: u64 = 1024 * 1024;
 /// 超过 floor 后，解压体积不得超过压缩体积的该倍数。
 const MAX_COMPRESSION_RATIO: u64 = 64;
-
-use crate::utils::progress_io::{ByteProgressFn, ProgressCounter, ProgressWriter};
 
 /// 用 SQLite `VACUUM INTO` 生成独立的一致性快照。
 ///

@@ -9,11 +9,13 @@ use anyhow::Result;
 use std::collections::HashMap;
 
 #[cfg(target_os = "windows")]
-use crate::context::unified_manager::{to_render_rect, MonitorSlot};
+use crate::context::unified_manager::{to_render_rect, MonitorSlot, ReconcileScope};
 #[cfg(target_os = "windows")]
 use crate::dto::monitor_config_dto::UpsertMonitorConfigRequest;
 #[cfg(target_os = "windows")]
-use crate::platform::windows::monitor_geometry::enumerate_monitors;
+use crate::entities::monitor_config;
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry::{enumerate_monitors, MonitorInfo};
 #[cfg(target_os = "windows")]
 use crate::services::monitor_config_service;
 
@@ -36,10 +38,7 @@ impl super::UnifiedWallpaperManager {
         #[cfg(target_os = "windows")]
         {
             let physical = enumerate_monitors();
-            let physical_by_id: HashMap<
-                String,
-                crate::platform::windows::monitor_geometry::MonitorInfo,
-            > = physical
+            let physical_by_id: HashMap<String, MonitorInfo> = physical
                 .into_iter()
                 .map(|info| (info.rect.device_name.clone(), info))
                 .collect();
@@ -94,7 +93,7 @@ impl super::UnifiedWallpaperManager {
             }
 
             let configs_after = monitor_config_service::get_all(&self.db).await?;
-            let by_id: HashMap<&str, &crate::entities::monitor_config::Model> = configs_after
+            let by_id: HashMap<&str, &monitor_config::Model> = configs_after
                 .iter()
                 .map(|config| (config.monitor_id.as_str(), config))
                 .collect();
@@ -123,8 +122,7 @@ impl super::UnifiedWallpaperManager {
             }
 
             // —— 阶段 3：一次 reconcile 覆盖本轮全部差异 ——
-            self.reconcile(crate::context::unified_manager::ReconcileScope::All)
-                .await?;
+            self.reconcile(ReconcileScope::All).await?;
             // viewport 需要在 target 变化后重推；reconcile 内部已按动作推过，
             // 这里补一次保证 slot 几何刚变化的新屏也拿到最新 union。
             self.push_extend_viewports().await;

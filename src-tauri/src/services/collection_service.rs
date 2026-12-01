@@ -4,7 +4,8 @@ use sea_orm::*;
 
 use crate::dto::shortcut_dto::Direction as SwitchDirection;
 use crate::entities::{collection, collection_wallpaper, monitor_config, wallpaper};
-use crate::services::wallpaper_service;
+use crate::services::smart_rule::SmartRule;
+use crate::services::{smart_collection_service, wallpaper_service};
 
 /// 标记：业务尝试修改/删除内置收藏夹时返回的错误信息
 ///
@@ -63,7 +64,7 @@ pub async fn create_smart(
     rule_json: String,
 ) -> Result<collection::Model> {
     // 校验规则合法性（非法直接拒绝，不落库）
-    crate::services::smart_rule::SmartRule::parse_and_validate(&rule_json)?;
+    SmartRule::parse_and_validate(&rule_json)?;
 
     // 走 ActiveModel::insert，触发 before_save 自动填时间戳
     let model = collection::ActiveModel {
@@ -99,7 +100,7 @@ pub async fn update_smart(
         return Err(anyhow::anyhow!("目标不是智能收藏夹，不能更新规则"));
     }
 
-    crate::services::smart_rule::SmartRule::parse_and_validate(&rule_json)?;
+    SmartRule::parse_and_validate(&rule_json)?;
 
     let mut model = collection::ActiveModel {
         id: Set(id),
@@ -120,8 +121,8 @@ pub async fn update_smart(
 
 /// 预览一段规则 JSON 的当前命中数（未落库，供创建 / 编辑时实时提示）
 pub async fn preview_smart_count(db: &DatabaseConnection, rule_json: String) -> Result<u64> {
-    let rule = crate::services::smart_rule::SmartRule::parse_and_validate(&rule_json)?;
-    crate::services::smart_collection_service::count_matched_by_rule(db, &rule).await
+    let rule = SmartRule::parse_and_validate(&rule_json)?;
+    smart_collection_service::count_matched_by_rule(db, &rule).await
 }
 
 /// 重命名收藏夹
@@ -271,7 +272,7 @@ pub async fn get_wallpapers(
         .await?
     {
         if is_rule_driven(&model.kind) {
-            return crate::services::smart_collection_service::matched_wallpapers(db, &model).await;
+            return smart_collection_service::matched_wallpapers(db, &model).await;
         }
     }
 
@@ -452,7 +453,7 @@ pub async fn playable_wallpaper_ids(
         .await?
     {
         if is_rule_driven(&model.kind) {
-            return crate::services::smart_collection_service::matched_ids(db, &model).await;
+            return smart_collection_service::matched_ids(db, &model).await;
         }
     }
 
@@ -477,7 +478,7 @@ pub async fn count_wallpapers(db: &DatabaseConnection, collection_id: i32) -> Re
         .await?
     {
         if is_rule_driven(&model.kind) {
-            return crate::services::smart_collection_service::count_matched(db, &model).await;
+            return smart_collection_service::count_matched(db, &model).await;
         }
     }
     let count = collection_wallpaper::Entity::find()
@@ -651,7 +652,7 @@ pub async fn next_wallpaper_id(
         .await?
     {
         if is_rule_driven(&model.kind) {
-            return crate::services::smart_collection_service::next_matched_id(
+            return smart_collection_service::next_matched_id(
                 db,
                 &model,
                 current_wallpaper_id,
@@ -725,7 +726,7 @@ pub async fn prev_wallpaper_id(
         .await?
     {
         if is_rule_driven(&model.kind) {
-            return crate::services::smart_collection_service::prev_matched_id(
+            return smart_collection_service::prev_matched_id(
                 db,
                 &model,
                 current_wallpaper_id,

@@ -27,7 +27,9 @@ use crate::platform::wallpaper_renderer::fit::{fit_rect, FitRect};
 use crate::platform::wallpaper_renderer::{
     crossfade_progress, ExtendViewport, FitMode, MonitorRect, CROSSFADE_DURATION,
 };
-use crate::platform::windows::desktop_embedder::EmbedPolicy;
+use crate::platform::windows::desktop_embedder::{
+    embed_in_desktop, unembed_from_desktop, EmbedPolicy,
+};
 use crate::platform::windows::desktop_renderer::decode::SharedFrames;
 use crate::platform::windows::desktop_renderer::decode::{VideoFrameSnapshot, VideoPlayback};
 use crate::platform::windows::desktop_renderer::device::{is_device_lost, NativeWindow};
@@ -109,7 +111,7 @@ impl RenderSurface {
 
         // DirectComposition target 必须绑定嵌入后的最终 HWND，且窗口创建期就要带
         // WS_EX_NOREDIRECTIONBITMAP；否则 HWND bitblt swapchain 不会被 24H2 桌面合成树采样。
-        crate::platform::windows::desktop_embedder::embed_in_desktop(
+        embed_in_desktop(
             hwnd.0 as isize,
             rect.x,
             rect.y,
@@ -581,9 +583,7 @@ impl RenderSurface {
         self.transition = None;
         self.pending.clear();
         if self.embedded {
-            crate::platform::windows::desktop_embedder::unembed_from_desktop(
-                self.window.hwnd().0 as isize,
-            );
+            unembed_from_desktop(self.window.hwnd().0 as isize);
             self.embedded = false;
         }
     }

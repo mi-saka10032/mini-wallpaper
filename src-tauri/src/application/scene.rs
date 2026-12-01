@@ -22,15 +22,15 @@ use sea_orm::{
 };
 
 use super::{effects::AppEffects, AppServices};
-use crate::dto::app_setting_dto::keys as setting_keys;
+use crate::dto::app_setting_dto::{keys as setting_keys, DEFAULT_DISPLAY_MODE};
 use crate::dto::scene_dto::{ApplySceneResult, SceneMonitorState, SceneState, SceneSummary};
 use crate::entities::{app_setting, collection, monitor_config, scene_snapshot, wallpaper};
 use crate::events::{AppSettingsRefreshedPayload, MonitorConfigRefreshedPayload, TypedEmit};
+use crate::platform::tray::{self, Locale};
 use crate::services::{
     app_setting_service, monitor_config_service, scene_service, wallpaper_service,
 };
 
-const DEFAULT_DISPLAY_MODE: &str = "independent";
 const DEFAULT_VOLUME: &str = "50";
 
 /// 读取当前桌面状态：只捕 active 屏的业务字段与两个全局设置。
@@ -101,7 +101,12 @@ async fn refresh_scene_menu(svc: &AppServices<'_>) {
         .await
         .unwrap_or_default();
     let summaries = list_scenes_from_db(rows);
-    crate::platform::tray::refresh_tray_menu(&svc.ctx.app_handle, &summaries);
+    let lang = app_setting_service::get(&svc.ctx.db, setting_keys::LANGUAGE)
+        .await
+        .ok()
+        .flatten();
+    let locale = Locale::parse(lang.as_deref());
+    tray::refresh_tray_menu(&svc.ctx.app_handle, &summaries, locale);
 }
 
 /// 保存当前状态；同名覆盖，并返回可立即渲染的摘要。

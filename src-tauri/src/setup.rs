@@ -4,11 +4,13 @@ use log::warn;
 use tauri::Manager;
 use tokio::sync::Mutex;
 
+use crate::application::{trash, watched_folder};
 use crate::context::AppContext;
-use crate::entities::watched_folder;
-use crate::platform::{global_shortcut, tray::register_tray};
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_hotplug;
+use crate::platform::{asset_scope, global_shortcut, tray::register_tray};
 use crate::tasks::registry::TaskRegistry;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use crate::utils::fs::ensure_dir;
 
 pub const AUTOSTART_ARG: &str = "--autostart";
 
@@ -31,6 +33,7 @@ pub fn focus_existing_window(app: &tauri::AppHandle, _args: Vec<String>, _cwd: S
 
 pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     register_logger(app)?;
+    ensure_app_dirs(app)?;
     register_runtime_state(app)?;
     spawn_tray(app);
     register_shortcuts(app);
@@ -42,13 +45,22 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// 启动时幂等确保数据子目录存在（已存在则跳过，避免首次纯视频抽帧等路径遇 ENOENT）。
+fn ensure_app_dirs(app: &tauri::App) -> tauri::Result<()> {
+    let app_data_dir = app.handle().path().app_data_dir()?;
+    for name in ["wallpapers", "thumbnails"] {
+        if let Err(e) = ensure_dir(&app_data_dir.join(name)) {
+            warn!("[Setup] 初始化目录 {name} 失败: {e:#}");
+        }
+    }
+    Ok(())
+}
+
 /// 启动编排：重放 asset scope（进程内存态，重启即丢）+ 起后台轮询任务。
 fn start_watched_folders(app: &mut tauri::App) {
     let ctx = app.state::<Arc<AppContext>>().inner().clone();
     let handle = app.handle().clone();
-    if let Err(e) =
-        tauri::async_runtime::block_on(crate::platform::asset_scope::restore(&handle, &ctx.db))
-    {
+    if let Err(e) = tauri::async_runtime::block_on(asset_scope::restore(&handle, &ctx.db)) {
         warn!("[Watched] 启动重放 asset scope 失败: {e:#}");
     }
 
@@ -57,21 +69,8 @@ fn start_watched_folders(app: &mut tauri::App) {
     // task 注册不依赖后续 setup 步骤：转 spawn，避免阻塞启动。
     let registry = app.state::<Arc<Mutex<TaskRegistry>>>().inner().clone();
     tauri::async_runtime::spawn(async move {
-        let folders = watched_folder::Entity::find()
-            .filter(watched_folder::Column::Enabled.eq(1))
-            .filter(watched_folder::Column::Valid.eq(1))
-            .all(&ctx.db)
-            .await
-            .unwrap_or_default();
-        let mut reg = registry.lock().await;
-        for folder in folders {
-            reg.spawn(
-                crate::tasks::watched_folder::watched_scan_key(folder.id),
-                crate::tasks::watched_folder::WatchedFolderTask {
-                    folder_id: folder.id,
-                    interval_ms: folder.scan_interval_ms as i64,
-                },
-            );
+        if let Err(e) = watched_folder::ensure_tasks(&registry, &ctx, None).await {
+            warn!("[Watched] 启动注册监听任务失败: {e:#}");
         }
     });
 }
@@ -187,7 +186,7 @@ fn start_monitor_hotplug(app: &tauri::App) {
 
     let app_handle = app.handle().clone();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-    if !crate::platform::windows::monitor_hotplug::start(&app_handle, tx) {
+    if !monitor_hotplug::start(&app_handle, tx) {
         return;
     }
 
@@ -196,7 +195,7 @@ fn start_monitor_hotplug(app: &tauri::App) {
     if let Some(window) = app_handle.get_webview_window("main") {
         window.on_window_event(|event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                crate::platform::windows::monitor_hotplug::stop();
+                monitor_hotplug::stop();
             }
         });
     }
@@ -240,6 +239,6 @@ fn spawn_trash_purge(app: &tauri::App) {
     tauri::async_runtime::spawn(async move {
         // 入口层取一次共享状态，service 内部零反查。
         let ctx = app_handle.state::<Arc<AppContext>>();
-        crate::application::trash_maintenance::purge_expired_on_startup(ctx.inner()).await;
+        trash::purge_expired_on_startup(ctx.inner()).await;
     });
 }

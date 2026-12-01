@@ -2,6 +2,8 @@ use sea_orm::entity::prelude::*;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 
+use crate::utils::time::now_str;
+
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "wallpaper_tags")]
 pub struct Model {
@@ -48,7 +50,7 @@ impl ActiveModelBehavior for ActiveModel {
     {
         // 关联表只有 created_at，且从不 update，仅 insert 时按需填充（保留显式哨兵值）
         if insert && self.created_at.is_not_set() {
-            self.created_at = Set(crate::utils::time::now_str());
+            self.created_at = Set(now_str());
         }
         Ok(self)
     }

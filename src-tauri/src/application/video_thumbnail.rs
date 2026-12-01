@@ -108,19 +108,8 @@ pub fn schedule_video_thumbnails(ctx: &AppContext, sources: Vec<VideoThumbSource
             if completed.is_empty() {
                 return;
             }
-            let ids: Vec<i32> = completed.iter().map(|(id, _)| *id).collect();
             async_runtime::spawn(async move {
-                for (id, thumb_path) in &completed {
-                    if let Err(e) =
-                        wallpaper_service::set_thumb_path(&db, *id, &thumb_path.to_string_lossy())
-                            .await
-                    {
-                        log::warn!("[VideoThumb] 回写 #{} 失败: {:?}", id, e);
-                    }
-                }
-                if let Err(e) = app_handle.typed_emit(&VideoThumbnailReadyPayload { ids }) {
-                    log::warn!("[VideoThumb] emit 失败: {:?}", e);
-                }
+                persist_and_notify(&db, &app_handle, &completed, true).await;
             });
         }),
     );

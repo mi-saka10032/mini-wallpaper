@@ -12,10 +12,7 @@ use log::{error, warn};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, Duration, MissedTickBehavior};
 
-use crate::application::playlist;
-use crate::context::unified_manager::ReconcileScope;
-use crate::context::AppContext;
-use crate::dto::shortcut_dto::Direction;
+use crate::application::playlist::{self, CarouselTickOutcome};
 use crate::services::monitor_config_service;
 use crate::tasks::{TaskDeps, TaskSpawner};
 
@@ -45,11 +42,9 @@ impl TaskSpawner for CarouselTask {
 
         tokio::spawn(async move {
             // 依赖由注册表显式注入，任务体内零反查。
-            let app_ctx: &AppContext = ctx.as_ref();
-            let db = app_ctx.db.clone();
-
+            let db = &ctx.db;
             // 查询 config 获取轮播参数
-            let config = match monitor_config_service::get_by_monitor_id(&db, &mid).await {
+            let config = match monitor_config_service::get_by_monitor_id(db, &mid).await {
                 Ok(Some(c)) => c,
                 Ok(None) => {
                     warn!("[Carousel] Config not found for {}, aborting start", mid);
@@ -82,94 +77,21 @@ impl TaskSpawner for CarouselTask {
             loop {
                 tick.tick().await;
 
-                // 每次 tick 动态拉取最新 config，获取 play_mode 和 wallpaper_id
-                let current_config =
-                    match monitor_config_service::get_by_monitor_id(&db, &mid).await {
-                        Ok(Some(c)) => c,
-                        Ok(None) => {
-                            warn!("[Carousel] Config not found for {}, stopping", mid);
-                            break;
-                        }
-                        Err(e) => {
-                            error!("[Carousel] Failed to get config for {}: {}", mid, e);
-                            continue;
-                        }
-                    };
-
-                // 不用启动时缓存的值：快捷键切图、删除联动都会改 DB，
-                // 必须按最新 wallpaper_id / play_mode 计算下一张才不会回退到旧图。
-                let current_wid = current_config.wallpaper_id;
-                // 收藏夹绑定也按最新 config：切回单张壁纸或收藏夹被删时直接退出，
-                // 不再依赖 command 侧的 timer 重启兜底。
-                if current_config.collection_id.is_none() {
-                    break;
-                }
-
-                // 统一用例按 play_mode 分流：顺序走游标，随机走环形牌堆。
-                // 牌堆以「命中集快照 + 当前显示 id」自愈，条件写入失败
-                // （Ok(None)）时下一 tick 会自动以最新 id 为锚重洗。
-                match playlist::pick_adjacent(app_ctx, &db, &current_config, &Direction::Next).await
-                {
-                    Ok(Some(new_wid)) => {
-                        // 条件写入：读 config 到写回之间用户可能手动换过壁纸，
-                        // 不匹配就放弃本轮，绝不覆盖用户刚选的那张。
-                        match monitor_config_service::try_apply_group_wallpaper(
-                            &db,
-                            &mid,
-                            Some(new_wid),
-                            current_wid,
-                        )
-                        .await
-                        {
-                            Ok(None) => {
-                                // 用户在这几毫秒内手动换了壁纸，放弃本轮。
-                                consecutive_failures = 0;
-                                continue;
-                            }
-                            Ok(Some(is_sync)) => {
-                                consecutive_failures = 0;
-                                // 轮播 tick 在 tasks 层没有 AppEffects 上下文，直接调 service；
-                                // 与本任务直接调 monitor_config_service 的形态一致。
-                                if let Err(e) =
-                                    crate::services::wallpaper_service::increment_play_count(
-                                        &db, new_wid,
-                                    )
-                                    .await
-                                {
-                                    error!("[Carousel] Failed to record play count: {}", e);
-                                }
-                                let scope = if is_sync {
-                                    ReconcileScope::All
-                                } else {
-                                    ReconcileScope::One(mid.clone())
-                                };
-                                let mut manager = app_ctx.unified_manager.lock().await;
-                                if let Err(e) = manager.reconcile(scope).await {
-                                    error!("[Carousel] Reconcile failed for {}: {}", mid, e);
-                                }
-                            }
-                            Err(e) => {
-                                consecutive_failures += 1;
-                                error!("[Carousel] Failed to apply group wallpaper: {}", e);
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        // 收藏夹为空或只有一张，不算失败
+                match playlist::advance_carousel_tick(&ctx, &mid).await {
+                    CarouselTickOutcome::Continue => {
                         consecutive_failures = 0;
                     }
-                    Err(e) => {
+                    CarouselTickOutcome::Stop => break,
+                    CarouselTickOutcome::Failure => {
                         consecutive_failures += 1;
-                        error!("[Carousel] Error getting next wallpaper for {}: {}", mid, e);
+                        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+                            error!(
+                                "[Carousel] {} 连续 {} 次轮播失败，停止该定时器；配置变更后会自动重建",
+                                mid, MAX_CONSECUTIVE_FAILURES
+                            );
+                            break;
+                        }
                     }
-                }
-
-                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-                    error!(
-                        "[Carousel] {} 连续 {} 次轮播失败，停止该定时器；配置变更后会自动重建",
-                        mid, MAX_CONSECUTIVE_FAILURES
-                    );
-                    break;
                 }
             }
         })

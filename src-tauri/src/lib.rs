@@ -11,6 +11,7 @@ mod setup;
 mod tasks;
 mod utils;
 
+use platform::global_shortcut;
 use setup::{focus_existing_window, AUTOSTART_ARG};
 
 pub fn run() {
@@ -24,7 +25,7 @@ pub fn run() {
             Some(vec![AUTOSTART_ARG]),
         ))
         .plugin(tauri_plugin_single_instance::init(focus_existing_window))
-        .plugin(crate::platform::global_shortcut::build_plugin())
+        .plugin(global_shortcut::build_plugin())
         .setup(setup::init)
         .invoke_handler(commands::all_handlers!())
         .run(tauri::generate_context!())

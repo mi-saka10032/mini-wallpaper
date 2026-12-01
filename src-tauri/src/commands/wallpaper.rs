@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use tauri::{Manager, State};
+use tauri::State;
 use tokio::sync::Mutex;
 
+use super::error::CommandResult;
 use crate::application::wallpaper::DeletionMode;
-use crate::application::{
-    video_thumbnail as video_thumbnail_use_case, wallpaper as wallpaper_use_cases, AppServices,
-};
+use crate::application::{trash, wallpaper as wallpaper_use_cases, AppServices};
 use crate::context::AppContext;
 use crate::dto::wallpaper_dto::{
     DeleteWallpapersRequest, ImportWallpapersRequest, RenameWallpaperRequest,
@@ -14,10 +13,7 @@ use crate::dto::wallpaper_dto::{
 use crate::dto::Validated;
 use crate::entities::wallpaper;
 use crate::services::wallpaper_service;
-use crate::services::watched_folder_service::VideoThumbSource;
 use crate::tasks::registry::TaskRegistry;
-
-use super::error::CommandResult;
 
 /// 获取支持的壁纸文件扩展名列表
 #[tauri::command]
@@ -47,38 +43,12 @@ pub async fn get_wallpaper(
 }
 
 /// 导入壁纸（接收文件路径数组，复制到应用目录，生成缩略图，写入数据库）
-///
-/// 图片/GIF 缩略图在此生成；视频缩略图由前端 canvas 抽帧后通过
-/// 视频缩略图由后端抽帧子线程异步写入。
 #[tauri::command]
 pub async fn import_wallpapers(
     ctx: State<'_, Arc<AppContext>>,
     req: Validated<ImportWallpapersRequest>,
 ) -> CommandResult<Vec<wallpaper::Model>> {
-    let req = req.into_inner();
-    let app_ctx: &AppContext = ctx.inner();
-    let app_data_dir = app_ctx.app_handle.path().app_data_dir()?;
-
-    let wallpapers_dir = app_data_dir.join("wallpapers");
-    let thumbnails_dir = app_data_dir.join("thumbnails");
-
-    let models =
-        wallpaper_service::import_batch(&app_ctx.db, req.paths, &wallpapers_dir, &thumbnails_dir)
-            .await?;
-    // 前台导入：等待抽帧完成后再返回，封面对用户立即可见。
-    video_thumbnail_use_case::await_video_thumbnails(
-        app_ctx,
-        models
-            .iter()
-            .filter(|m| m.r#type == "video")
-            .map(|m| VideoThumbSource {
-                id: m.id,
-                file_path: m.file_path.clone(),
-            })
-            .collect(),
-    )
-    .await;
-    Ok(models)
+    Ok(wallpaper_use_cases::import_wallpapers(ctx.inner(), req.into_inner().paths).await?)
 }
 
 /// 批量删除壁纸 —— 语义为「移入回收站」（软删除 + 窗口/定时器联动）
@@ -146,7 +116,7 @@ pub async fn purge_wallpapers(
 #[tauri::command]
 pub async fn empty_trash(ctx: State<'_, Arc<AppContext>>) -> CommandResult<u64> {
     let app_ctx: &AppContext = ctx.inner();
-    Ok(crate::application::trash::empty_trash(app_ctx).await?)
+    Ok(trash::empty_trash(app_ctx).await?)
 }
 
 /// 重命名壁纸（只改显示名，不动源文件）。

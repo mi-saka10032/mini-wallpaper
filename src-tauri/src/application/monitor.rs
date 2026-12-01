@@ -65,3 +65,18 @@ pub async fn upsert_monitor_config(
         .find(|c| c.monitor_id == req.monitor_id)
         .context("基准屏配置未返回")
 }
+
+/// 删除显示器配置：先停对应轮播定时器、清理随机牌堆条目，再删除 DB 记录。
+pub async fn delete_monitor_config(
+    svc: &AppServices<'_>,
+    id: i32,
+    monitor_id: Option<&str>,
+) -> Result<()> {
+    if let Some(mid) = monitor_id {
+        let key = carousel_key(mid);
+        svc.scheduler.lock().await.stop(&key);
+        svc.ctx.play_queues().remove(&key);
+    }
+    monitor_config_service::delete(&svc.ctx.db, id).await?;
+    Ok(())
+}

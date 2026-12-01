@@ -1,11 +1,9 @@
 //! 任务生命周期管理与编排
 //!
 //! 包含：
-//! - **JoinHandle 生命周期管理**：spawn / register / stop / stop_all / is_running / restart
 //! - **轮播/全屏检测编排**：start_all_carousel_timers / manage_carousel_timer / init_fullscreen_detection
 //!
-//! 所有方法通过 `impl TaskRegistry` 跨文件实现，
-//! 天然拥有 `self.app`、`self.tasks` 等内部状态，零参数透传。
+//! 通过 `AppEffects` 持有 `&AppContext` 与 `&mut TaskRegistry`，集中编排定时器副作用。
 
 use log::{info, warn};
 

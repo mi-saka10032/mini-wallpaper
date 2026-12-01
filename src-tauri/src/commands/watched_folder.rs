@@ -1,13 +1,7 @@
-//! 目录监听命令层。
-//!
-//! 所有写命令只调 `watched_folder_service`，不复用 `trash_batch` /
-//! `delete_batch`（后者会 remove_file 源文件、走软删除语义）。
-//! 后台扫描任务由 TaskRegistry 按 `watched_scan:{folder_id}` 单独管理，
-//! 与 carousel 的启停范式一致。
+//! 目录监听命令层（薄壳：解包参数后委托 `application::watched_folder` / `watched_folder_service`）。
 
 use std::sync::Arc;
 
-use sea_orm::EntityTrait;
 use tauri::State;
 use tokio::sync::Mutex;
 
@@ -18,10 +12,8 @@ use crate::dto::watched_folder_dto::{
     SetWatchedEnabledRequest, SetWatchedIntervalRequest, SyncWatchedFolderRequest,
 };
 use crate::dto::Validated;
-use crate::entities::watched_folder;
 use crate::services::watched_folder_service;
 use crate::tasks::registry::TaskRegistry;
-use crate::tasks::watched_folder::{watched_scan_key, WatchedFolderTask};
 
 use super::error::CommandResult;
 
@@ -41,11 +33,8 @@ pub async fn add_watched_folder(
     registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<AddWatchedFolderRequest>,
 ) -> CommandResult<watched_folder_service::AddWatchedFolderResult> {
-    let app_ctx: &AppContext = ctx.inner();
-    let result = application::watched_folder::create_or_reactivate(app_ctx, &req.path).await?;
-    // 新目录默认 enabled=0，因此这里不会有 task；仍调用一次保证状态一致。
-    application::watched_folder::ensure_tasks(registry.inner(), app_ctx, None).await?;
-    Ok(result)
+    let svc = AppServices::new(ctx.inner(), registry.inner());
+    Ok(application::watched_folder::add_folder(&svc, &req.path).await?)
 }
 
 /// 手动移除监听（不碰源目录里的文件）
@@ -55,9 +44,8 @@ pub async fn remove_watched_folder(
     registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<RemoveWatchedFolderRequest>,
 ) -> CommandResult<()> {
-    let app_ctx: &AppContext = ctx.inner();
-    registry.lock().await.stop(&watched_scan_key(req.id));
-    application::watched_folder::remove_folder(app_ctx, req.id).await?;
+    let svc = AppServices::new(ctx.inner(), registry.inner());
+    application::watched_folder::remove_folder_and_stop(&svc, req.id).await?;
     Ok(())
 }
 
@@ -68,39 +56,8 @@ pub async fn set_watched_enabled(
     registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetWatchedEnabledRequest>,
 ) -> CommandResult<()> {
-    let app_ctx: &AppContext = ctx.inner();
-    if req.enabled {
-        let folder = watched_folder::Entity::find_by_id(req.id)
-            .one(&app_ctx.db)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| anyhow::anyhow!("监听目录不存在"))?;
-        if folder.valid != 1 {
-            return Err("路径已失效，无法开启监听".into());
-        }
-    }
-    watched_folder_service::set_enabled(&app_ctx.db, req.id, req.enabled).await?;
-
-    let mut reg = registry.lock().await;
-    let key = watched_scan_key(req.id);
-    if req.enabled {
-        if !reg.is_running(&key) {
-            let folder = watched_folder::Entity::find_by_id(req.id)
-                .one(&app_ctx.db)
-                .await
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| anyhow::anyhow!("监听目录不存在"))?;
-            reg.spawn(
-                key,
-                WatchedFolderTask {
-                    folder_id: req.id,
-                    interval_ms: folder.scan_interval_ms as i64,
-                },
-            );
-        }
-    } else {
-        reg.stop(&key);
-    }
+    let svc = AppServices::new(ctx.inner(), registry.inner());
+    application::watched_folder::set_enabled(&svc, req.id, req.enabled).await?;
     Ok(())
 }
 
@@ -111,21 +68,8 @@ pub async fn set_watched_interval(
     registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SetWatchedIntervalRequest>,
 ) -> CommandResult<i64> {
-    let app_ctx: &AppContext = ctx.inner();
-    let value = watched_folder_service::set_interval(&app_ctx.db, req.id, req.interval_ms).await?;
-
-    let mut reg = registry.lock().await;
-    let key = watched_scan_key(req.id);
-    if reg.is_running(&key) {
-        reg.restart(
-            key,
-            WatchedFolderTask {
-                folder_id: req.id,
-                interval_ms: value,
-            },
-        );
-    }
-    Ok(value)
+    let svc = AppServices::new(ctx.inner(), registry.inner());
+    Ok(application::watched_folder::set_interval(&svc, req.id, req.interval_ms).await?)
 }
 
 /// 进入监听夹 / 手动刷新：强制同步，返回本次新增的视频 id 供前端补抽帧。
@@ -133,13 +77,11 @@ pub async fn set_watched_interval(
 #[tauri::command]
 pub async fn sync_watched_folder(
     ctx: State<'_, Arc<AppContext>>,
-    registry: State<'_, Arc<Mutex<TaskRegistry>>>,
     req: Validated<SyncWatchedFolderRequest>,
 ) -> CommandResult<watched_folder_service::SyncReport> {
-    let app_ctx: &AppContext = ctx.inner();
     let started = std::time::Instant::now();
     let report =
-        application::watched_folder::sync_by_collection(app_ctx, req.collection_id).await?;
+        application::watched_folder::sync_by_collection(ctx.inner(), req.collection_id).await?;
     log::info!(
         "[Watched] manual refresh collection={} added={} updated={} removed={} elapsed={:?}",
         req.collection_id,
@@ -148,8 +90,6 @@ pub async fn sync_watched_folder(
         report.removed,
         started.elapsed()
     );
-    // 手动刷新会写扫描时间，不重启 task，不影响其计时。
-    let _ = registry;
     Ok(report)
 }
 

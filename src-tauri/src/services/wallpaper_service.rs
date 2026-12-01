@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 use crate::entities::{collection_wallpaper, monitor_config, wallpaper, wallpaper_tag};
 use crate::utils::concurrency::import_concurrency;
+use crate::utils::fs::ensure_dir;
+use crate::utils::time::now_str;
 
 /// 支持的图片扩展名
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp"];
@@ -159,14 +161,6 @@ pub(crate) fn detect_file_type(ext: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// 确保目录存在
-pub(crate) fn ensure_dir(dir: &Path) -> Result<()> {
-    if !dir.exists() {
-        std::fs::create_dir_all(dir).context("Failed to create directory")?;
-    }
-    Ok(())
 }
 
 /// 按 wallpaper_id 命名缩略图。
@@ -471,7 +465,7 @@ pub async fn trash_batch(db: &DatabaseConnection, ids: Vec<i32>) -> Result<u64> 
     }
 
     let txn = db.begin().await?;
-    let now = crate::utils::time::now_str();
+    let now = now_str();
 
     // 收集受影响的收藏夹，稍后统一连续化重排
     let mut affected_collections: std::collections::HashSet<i32> = std::collections::HashSet::new();

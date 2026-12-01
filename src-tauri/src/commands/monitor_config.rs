@@ -9,6 +9,7 @@ use std::sync::Arc;
 use tauri::State;
 use tokio::sync::Mutex;
 
+use super::error::CommandResult;
 use crate::application::{self, effects::AppEffects, AppServices};
 use crate::context::AppContext;
 use crate::dto::monitor_config_dto::{
@@ -16,11 +17,9 @@ use crate::dto::monitor_config_dto::{
 };
 use crate::dto::Validated;
 use crate::entities::monitor_config;
+use crate::events::ExtendViewportPayload;
 use crate::services::monitor_config_service;
-use crate::tasks::carousel::carousel_key;
 use crate::tasks::registry::TaskRegistry;
-
-use super::error::CommandResult;
 
 /// 获取所有显示器配置
 #[tauri::command]
@@ -68,21 +67,8 @@ pub async fn delete_monitor_config(
     req: Validated<DeleteMonitorConfigRequest>,
 ) -> CommandResult<()> {
     let req = req.into_inner();
-
-    // 先停止可能存在的定时器；配置删除后牌堆条目也应随之消失，
-    // 否则显示器热插拔会让 map 只增不删。
-    if let Some(mid) = &req.monitor_id {
-        let key = carousel_key(mid);
-        let scheduler_handle: Arc<Mutex<TaskRegistry>> = scheduler.inner().clone();
-        let mut sched = scheduler_handle.lock().await;
-        sched.stop(&key);
-        drop(sched);
-        ctx.inner().play_queues().remove(&key);
-    }
-
-    let app_ctx: &AppContext = ctx.inner();
-    monitor_config_service::delete(&app_ctx.db, req.id).await?;
-
+    let svc = AppServices::new(ctx.inner(), scheduler.inner());
+    application::monitor::delete_monitor_config(&svc, req.id, req.monitor_id.as_deref()).await?;
     Ok(())
 }
 
@@ -94,7 +80,7 @@ pub async fn delete_monitor_config(
 pub async fn get_extend_viewport(
     ctx: State<'_, Arc<AppContext>>,
     monitor_id: String,
-) -> CommandResult<Option<crate::events::ExtendViewportPayload>> {
+) -> CommandResult<Option<ExtendViewportPayload>> {
     let app_ctx: &AppContext = ctx.inner();
     let manager = app_ctx.unified_manager.lock().await;
     Ok(manager.current_extend_viewport(&monitor_id))

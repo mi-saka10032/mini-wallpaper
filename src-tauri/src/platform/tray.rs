@@ -37,8 +37,9 @@ use tokio::sync::Mutex;
 use crate::application::{self, AppServices};
 use crate::context::AppContext;
 use crate::dto::action::Action;
+use crate::dto::app_setting_dto::keys as setting_keys;
 use crate::dto::scene_dto::SceneSummary;
-use crate::services::scene_service;
+use crate::services::{app_setting_service, scene_service};
 use crate::tasks::registry::TaskRegistry;
 
 // ==================== 常量 ====================
@@ -54,6 +55,64 @@ const ID_TOGGLE_FAVORITE: &str = "tray_toggle_favorite";
 const ID_QUIT: &str = "tray_quit";
 const ID_SCENE_EMPTY: &str = "tray_scene_empty";
 
+// ==================== 托盘文案 i18n ====================
+
+/// 托盘菜单语言（零依赖本地实现；缺失或未知值默认中文）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Locale {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Locale {
+    /// 从 app_settings.language 解析语言；兼容存量 `"zh-CN"` 与前端 `"zh"` / `"en"`。
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some(s) if s.len() >= 2 && s[..2].eq_ignore_ascii_case("en") => Self::En,
+            _ => Self::Zh,
+        }
+    }
+}
+
+struct TrayLabels {
+    next: &'static str,
+    prev: &'static str,
+    toggle_pause: &'static str,
+    toggle_favorite: &'static str,
+    scenes: &'static str,
+    scenes_empty: &'static str,
+    quit: &'static str,
+}
+
+impl TrayLabels {
+    const ZH: Self = Self {
+        next: "下一张壁纸",
+        prev: "上一张壁纸",
+        toggle_pause: "暂停/恢复轮播",
+        toggle_favorite: "收藏当前壁纸",
+        scenes: "场景",
+        scenes_empty: "（暂无场景）",
+        quit: "退出",
+    };
+
+    const EN: Self = Self {
+        next: "Next Wallpaper",
+        prev: "Previous Wallpaper",
+        toggle_pause: "Pause / Resume Rotation",
+        toggle_favorite: "Favorite Current",
+        scenes: "Scenes",
+        scenes_empty: "(No Scenes)",
+        quit: "Quit",
+    };
+
+    const fn for_locale(locale: Locale) -> &'static Self {
+        match locale {
+            Locale::Zh => &Self::ZH,
+            Locale::En => &Self::EN,
+        }
+    }
+}
 // ==================== 公共入口 ====================
 
 /// 注册托盘图标与初始菜单；`setup::init` 中 `register_runtime_state` 已先执行，DB 可用。
@@ -68,7 +127,12 @@ pub async fn register_tray(app: &tauri::AppHandle) -> anyhow::Result<()> {
         .await
         .unwrap_or_default();
     let summaries = application::scene::list_scenes_from_db(rows);
-    let tray_menu = build_tray_menu(app, &summaries)?;
+    let lang = app_setting_service::get(&ctx.inner().db, setting_keys::LANGUAGE)
+        .await
+        .ok()
+        .flatten();
+    let locale = Locale::parse(lang.as_deref());
+    let tray_menu = build_tray_menu(app, &summaries, locale)?;
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
@@ -111,34 +175,51 @@ pub async fn register_tray(app: &tauri::AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 按最新场景列表重建菜单并替换（不重建托盘图标、不重绑事件）。
+/// 按最新场景列表与语言重建菜单并替换（不重建托盘图标、不重绑事件）。
 ///
-/// 由 `application::scene` 在保存 / 重命名 / 删除 / 应用场景成功后单点调用。
-pub fn refresh_tray_menu(app: &AppHandle, scenes: &[SceneSummary]) {
+/// 由 `application::scene`（场景变更）与 `application::effects::setting`（语言切换）
+/// 成对传入 `scenes` + `locale`，防止两者互相覆盖。
+pub fn refresh_tray_menu(app: &AppHandle, scenes: &[SceneSummary], locale: Locale) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        warn!("[Tray] 托盘尚未注册，跳过场景菜单刷新");
+        warn!("[Tray] 托盘尚未注册，跳过菜单刷新");
         return;
     };
-    match build_tray_menu(app, scenes) {
+    match build_tray_menu(app, scenes, locale) {
         Ok(menu) => {
             if let Err(e) = tray.set_menu(Some(menu)) {
-                warn!("[Tray] 更新场景菜单失败: {}", e);
+                warn!("[Tray] 更新托盘菜单失败: {}", e);
             }
         }
-        Err(e) => warn!("[Tray] 构造场景菜单失败: {}", e),
+        Err(e) => warn!("[Tray] 构造托盘菜单失败: {}", e),
     }
 }
 
 // ==================== 菜单构造 ====================
 
-fn build_tray_menu(app: &AppHandle, scenes: &[SceneSummary]) -> tauri::Result<Menu<Wry>> {
-    let next_i = MenuItem::with_id(app, ID_NEXT, "下一张壁纸", true, None::<&str>)?;
-    let prev_i = MenuItem::with_id(app, ID_PREV, "上一张壁纸", true, None::<&str>)?;
-    let pause_i = MenuItem::with_id(app, ID_TOGGLE_PAUSE, "暂停/恢复轮播", true, None::<&str>)?;
-    let favorite_i =
-        MenuItem::with_id(app, ID_TOGGLE_FAVORITE, "收藏当前壁纸", true, None::<&str>)?;
+fn build_tray_menu(
+    app: &AppHandle,
+    scenes: &[SceneSummary],
+    locale: Locale,
+) -> tauri::Result<Menu<Wry>> {
+    let labels = TrayLabels::for_locale(locale);
+    let next_i = MenuItem::with_id(app, ID_NEXT, labels.next, true, None::<&str>)?;
+    let prev_i = MenuItem::with_id(app, ID_PREV, labels.prev, true, None::<&str>)?;
+    let pause_i = MenuItem::with_id(
+        app,
+        ID_TOGGLE_PAUSE,
+        labels.toggle_pause,
+        true,
+        None::<&str>,
+    )?;
+    let favorite_i = MenuItem::with_id(
+        app,
+        ID_TOGGLE_FAVORITE,
+        labels.toggle_favorite,
+        true,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_i = MenuItem::with_id(app, ID_QUIT, "退出", true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, ID_QUIT, labels.quit, true, None::<&str>)?;
 
     // 有几个场景就列几个；动态项由 Vec 持有所有权，再取引用交给 Submenu。
     let mut scene_items: Vec<MenuItem<Wry>> = Vec::new();
@@ -152,7 +233,13 @@ fn build_tray_menu(app: &AppHandle, scenes: &[SceneSummary]) -> tauri::Result<Me
         )?);
     }
     // 空 Submenu 在部分平台显示异常，给一个禁用的占位项。
-    let empty_i = MenuItem::with_id(app, ID_SCENE_EMPTY, "（暂无场景）", false, None::<&str>)?;
+    let empty_i = MenuItem::with_id(
+        app,
+        ID_SCENE_EMPTY,
+        labels.scenes_empty,
+        false,
+        None::<&str>,
+    )?;
 
     let mut sub_items: Vec<&dyn IsMenuItem<Wry>> = Vec::new();
     for item in &scene_items {
@@ -161,7 +248,7 @@ fn build_tray_menu(app: &AppHandle, scenes: &[SceneSummary]) -> tauri::Result<Me
     if scene_items.is_empty() {
         sub_items.push(&empty_i);
     }
-    let scene_submenu = Submenu::with_items(app, "场景", true, &sub_items)?;
+    let scene_submenu = Submenu::with_items(app, labels.scenes, true, &sub_items)?;
 
     Menu::with_items(
         app,
@@ -212,4 +299,27 @@ fn dispatch_tray_action(app: &AppHandle, action: Action) {
         let svc = AppServices::new(ctx_state.inner(), scheduler_state.inner());
         application::actions::dispatch_action(&svc, action).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Locale;
+
+    #[test]
+    fn parse_defaults_to_zh_when_missing_or_unknown() {
+        assert_eq!(Locale::parse(None), Locale::Zh);
+        assert_eq!(Locale::parse(Some("")), Locale::Zh);
+        assert_eq!(Locale::parse(Some("   ")), Locale::Zh);
+        assert_eq!(Locale::parse(Some("zh")), Locale::Zh);
+        assert_eq!(Locale::parse(Some("zh-CN")), Locale::Zh);
+        assert_eq!(Locale::parse(Some("ja-JP")), Locale::Zh);
+    }
+
+    #[test]
+    fn parse_recognizes_english_prefixes_case_insensitively() {
+        assert_eq!(Locale::parse(Some("en")), Locale::En);
+        assert_eq!(Locale::parse(Some("en-US")), Locale::En);
+        assert_eq!(Locale::parse(Some("EN")), Locale::En);
+        assert_eq!(Locale::parse(Some(" en-GB ")), Locale::En);
+    }
 }

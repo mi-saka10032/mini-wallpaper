@@ -12,7 +12,7 @@ use sea_orm::{
     TransactionTrait,
 };
 
-use crate::entities::{collection, collection_wallpaper, tag, wallpaper_tag};
+use crate::entities::{collection, collection_wallpaper, monitor_config, tag, wallpaper_tag};
 use crate::services::smart_rule::SmartRule;
 
 /// 构造单 tag 规则 JSON（与 m014 存量迁移写入的格式一致）。
@@ -155,12 +155,12 @@ pub async fn delete(db: &DatabaseConnection, collection_id: i32) -> Result<()> {
         .exec(&txn)
         .await?;
     // 3. 清 monitor_configs 引用
-    crate::entities::monitor_config::Entity::update_many()
+    monitor_config::Entity::update_many()
         .col_expr(
-            crate::entities::monitor_config::Column::CollectionId,
+            monitor_config::Column::CollectionId,
             sea_orm::sea_query::Expr::value(sea_orm::Value::Int(None)),
         )
-        .filter(crate::entities::monitor_config::Column::CollectionId.eq(collection_id))
+        .filter(monitor_config::Column::CollectionId.eq(collection_id))
         .exec(&txn)
         .await?;
     // 4. 删 collection
@@ -190,8 +190,10 @@ mod tests {
     use sea_orm_migration::MigratorTrait;
 
     use super::{create, delete};
-    use crate::entities::{collection, tag};
+    use crate::entities::{collection, tag, wallpaper};
     use crate::migration::Migrator;
+    use crate::services::smart_rule::SmartRule;
+    use crate::services::{collection_service, tag_service};
 
     struct TempDir(std::path::PathBuf);
 
@@ -239,16 +241,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(bound.collection_id, tag_collection.id);
-        let tag_id: i32 = serde_json::from_str::<crate::services::smart_rule::SmartRule>(
-            tag_collection.rule_json.as_deref().unwrap(),
-        )
-        .unwrap()
-        .rules[0]
-            .value
-            .as_array()
-            .unwrap()[0]
-            .as_i64()
-            .unwrap() as i32;
+        let tag_id: i32 =
+            serde_json::from_str::<SmartRule>(tag_collection.rule_json.as_deref().unwrap())
+                .unwrap()
+                .rules[0]
+                .value
+                .as_array()
+                .unwrap()[0]
+                .as_i64()
+                .unwrap() as i32;
         let other_tag_id = tag::ActiveModel {
             name: Set("其他".to_string()),
             ..Default::default()
@@ -298,25 +299,16 @@ mod tests {
             .await
             .unwrap();
         let cleaned = smarts.iter().find(|m| m.name == "含被删标签").unwrap();
-        let parsed = crate::services::smart_rule::SmartRule::parse_for_display(
-            cleaned.rule_json.as_deref().unwrap(),
-        )
-        .unwrap();
+        let parsed = SmartRule::parse_for_display(cleaned.rule_json.as_deref().unwrap()).unwrap();
         assert!(parsed.rules.is_empty(), "被引用的 tag 条件应被清空");
         let kept = smarts.iter().find(|m| m.name == "其它标签").unwrap();
-        let parsed_kept = crate::services::smart_rule::SmartRule::parse_for_display(
-            kept.rule_json.as_deref().unwrap(),
-        )
-        .unwrap();
+        let parsed_kept = SmartRule::parse_for_display(kept.rule_json.as_deref().unwrap()).unwrap();
         assert_eq!(parsed_kept.rules.len(), 1, "无关规则不受影响");
     }
 
     /// tag 夹成员由 rule_json 实时求值（不物化），打了 tag 的壁纸必须出现。
     #[tokio::test]
     async fn tag_collection_resolves_tagged_wallpapers() {
-        use crate::entities::wallpaper;
-        use crate::services::collection_service;
-
         let root = TempDir::new();
         let db = test_db(&root).await;
         let tag_collection = create(&db, "风景").await.unwrap();
@@ -331,13 +323,9 @@ mod tests {
         .await
         .unwrap();
         // 用 tag 名打标签（resolve-or-create 会复用刚建的 tag）
-        crate::services::tag_service::tag_wallpapers(
-            &db,
-            vec![wallpaper.id],
-            vec!["风景".to_string()],
-        )
-        .await
-        .unwrap();
+        tag_service::tag_wallpapers(&db, vec![wallpaper.id], vec!["风景".to_string()])
+            .await
+            .unwrap();
 
         let members = collection_service::get_wallpapers(&db, tag_collection.id)
             .await

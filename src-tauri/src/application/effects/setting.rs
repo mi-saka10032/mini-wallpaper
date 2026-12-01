@@ -3,14 +3,17 @@
 //! 根据 setting key 执行对应的副作用逻辑，
 //! 确保设置变更写入 DB 后立即生效。
 //!
-//! 所有方法通过 `impl TaskRegistry` 跨文件实现，
-//! 天然拥有 `self.app`、`self.tasks` 等内部状态，零参数透传。
+//! 通过 `AppEffects` 持有 `&AppContext` 与 `&mut TaskRegistry`，集中编排设置副作用。
 
 use log::{info, warn};
 
 use super::AppEffects;
+use crate::application::scene;
+use crate::context::unified_manager::ReconcileScope;
 use crate::dto::app_setting_dto::keys as setting_keys;
-use crate::services::{collection_service, monitor_config_service};
+use crate::platform::global_shortcut;
+use crate::platform::tray::{self, Locale};
+use crate::services::{collection_service, monitor_config_service, scene_service};
 use crate::tasks::carousel::{carousel_key, CarouselTask};
 use crate::tasks::fullscreen_detector::{FullscreenDetectionTask, FULLSCREEN_TIMER_KEY};
 
@@ -18,7 +21,7 @@ impl AppEffects<'_> {
     /// 根据 setting key 执行对应的副作用
     ///
     /// 每个需要"写入后立即生效"的 key 在此注册处理逻辑。
-    /// 无副作用的 key（如 theme、language）仅写入 DB，前端自行响应。
+    /// 无副作用的 key（如 theme、accent_color）仅写入 DB，前端自行响应。
     pub async fn apply_setting_side_effect(
         &mut self,
         key: &str,
@@ -44,10 +47,7 @@ impl AppEffects<'_> {
                 // 一次派发同时更新 Native renderer 与广播到所有 WebView 窗口。
                 let ctx = self.app_context();
                 let mut guard = ctx.unified_manager.lock().await;
-                if let Err(e) = guard
-                    .reconcile(crate::context::unified_manager::ReconcileScope::All)
-                    .await
-                {
+                if let Err(e) = guard.reconcile(ReconcileScope::All).await {
                     warn!("[TaskRegistry] 音量 reconcile 失败: {}", e);
                 } else {
                     info!("[TaskRegistry] 音量已更新: {}", value);
@@ -56,13 +56,20 @@ impl AppEffects<'_> {
             setting_keys::DISPLAY_MODE => {
                 self.apply_display_mode_side_effect(value, monitor_id).await;
             }
+            setting_keys::LANGUAGE => {
+                let locale = Locale::parse(Some(value));
+                let rows = scene_service::get_all(&self.db()).await.unwrap_or_default();
+                let summaries = scene::list_scenes_from_db(rows);
+                tray::refresh_tray_menu(&self.app, &summaries, locale);
+                info!("[TaskRegistry] 语言变更，已刷新托盘菜单: {:?}", locale);
+            }
             setting_keys::SHORTCUT_NEXT_WALLPAPER
             | setting_keys::SHORTCUT_PREV_WALLPAPER
             | setting_keys::SHORTCUT_TOGGLE_PAUSE
             | setting_keys::SHORTCUT_OPEN_MAIN
             | setting_keys::SHORTCUT_TOGGLE_FAVORITE => {
                 // 键位已写入 DB，整组重注册使新键位即时生效、旧键位失效
-                crate::platform::global_shortcut::reregister_all(&self.app).await;
+                global_shortcut::reregister_all(&self.app).await;
                 info!("[TaskRegistry] 快捷键 {} 变更，已触发重注册", key);
             }
             _ => {}
@@ -135,10 +142,7 @@ impl AppEffects<'_> {
         {
             let ctx = self.app_context();
             let mut guard = ctx.unified_manager.lock().await;
-            if let Err(e) = guard
-                .reconcile(crate::context::unified_manager::ReconcileScope::All)
-                .await
-            {
+            if let Err(e) = guard.reconcile(ReconcileScope::All).await {
                 warn!("[TaskRegistry] display_mode reconcile 失败: {}", e);
             }
         }

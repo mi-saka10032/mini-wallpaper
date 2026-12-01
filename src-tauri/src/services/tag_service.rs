@@ -22,6 +22,7 @@ use sea_orm::*;
 use serde::Serialize;
 
 use crate::entities::{tag, wallpaper, wallpaper_tag};
+use crate::services::wallpaper_service;
 
 /// 标签及其引用计数（供管理 UI 展示「某标签被 N 张壁纸使用」）
 #[derive(Debug, Serialize)]
@@ -275,7 +276,7 @@ pub async fn wallpapers_by_tags(
     if tag_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows = crate::services::wallpaper_service::active()
+    let rows = wallpaper_service::active()
         .filter(
             wallpaper::Column::Id.in_subquery(
                 Query::select()
@@ -346,7 +347,7 @@ pub async fn all_tag_ids_exist(db: &DatabaseConnection, ids: &[i32]) -> Result<b
 /// 回收站内的壁纸视为不存在——不允许对已删除的壁纸打标签。
 #[allow(dead_code)]
 pub async fn wallpaper_exists(db: &DatabaseConnection, wallpaper_id: i32) -> Result<bool> {
-    let count = crate::services::wallpaper_service::active()
+    let count = wallpaper_service::active()
         .filter(wallpaper::Column::Id.eq(wallpaper_id))
         .count(db)
         .await?;

@@ -2,6 +2,8 @@ use sea_orm::entity::prelude::*;
 use sea_orm::Set;
 use serde::{Deserialize, Serialize};
 
+use crate::utils::time::now_str;
+
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "scene_snapshots")]
 pub struct Model {
@@ -24,7 +26,7 @@ impl ActiveModelBehavior for ActiveModel {
     where
         C: ConnectionTrait,
     {
-        let now = crate::utils::time::now_str();
+        let now = now_str();
         if insert {
             if self.created_at.is_not_set() {
                 self.created_at = Set(now.clone());

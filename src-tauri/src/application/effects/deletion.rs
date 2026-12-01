@@ -3,19 +3,15 @@
 //! 壁纸删除、收藏夹删除、收藏夹移除壁纸等操作触发的联动逻辑，
 //! 包括定时器管理、壁纸窗口通知、config 状态同步等。
 //!
-//! 所有方法通过 `impl TaskRegistry` 跨文件实现，
-//! 天然拥有 `self.app`、`self.tasks` 等内部状态，零参数透传。
-//!
-//! ## 设计
-//! - Command 层只需一行 `sched.on_xxx(...)` 调用，不再膨胀
-//! - 内部自由调用 `self.stop()` / `self.restart()` 等生命周期方法
-//! - 通过 `self.db()` / `self.window_manager()` 获取共享资源，无需外部传入
+//! 通过 `AppEffects` 持有 `&AppContext` 与 `&mut TaskRegistry`，集中编排删除联动副作用。
 
 use std::collections::HashSet;
 
 use log::{error, warn};
 
 use super::AppEffects;
+use crate::application::playlist;
+use crate::context::unified_manager::ReconcileScope;
 use crate::dto::app_setting_dto::keys as setting_keys;
 use crate::dto::shortcut_dto::Direction;
 use crate::entities::monitor_config;
@@ -30,10 +26,7 @@ impl AppEffects<'_> {
     async fn finish_deletion_reconcile(&self) {
         let ctx = self.app_context();
         let mut guard = ctx.unified_manager.lock().await;
-        if let Err(e) = guard
-            .reconcile(crate::context::unified_manager::ReconcileScope::All)
-            .await
-        {
+        if let Err(e) = guard.reconcile(ReconcileScope::All).await {
             warn!("[TaskRegistry] 删除联动 reconcile 失败: {}", e);
         }
         // 结构拉平后 notify_config_refreshed 已在同一个 manager 上，无需换锁。
@@ -347,8 +340,7 @@ impl AppEffects<'_> {
         // 统一用例按 play_mode 分流：random 消费环形牌堆、sequential 走原游标。
         // 这里只消费不重洗——写库成功后 DB 的 id 正好是 cursor 那张，
         // 下次切换仍在同一条序列上，Prev 才能回退到刚才那张。
-        let new_wid =
-            crate::application::playlist::pick_adjacent(self.ctx, &db, config, direction).await;
+        let new_wid = playlist::pick_adjacent(self.ctx, &db, config, direction).await;
 
         let wid = match new_wid {
             Ok(Some(wid)) => wid,
@@ -382,9 +374,9 @@ impl AppEffects<'_> {
         // 收窄作用域：reconcile 结束后立即释放对 self 的借用，后面 restart 需要 &mut self。
         {
             let scope = if is_sync {
-                crate::context::unified_manager::ReconcileScope::All
+                ReconcileScope::All
             } else {
-                crate::context::unified_manager::ReconcileScope::One(config.monitor_id.clone())
+                ReconcileScope::One(config.monitor_id.clone())
             };
             let ctx = self.app_context();
             let mut guard = ctx.unified_manager.lock().await;

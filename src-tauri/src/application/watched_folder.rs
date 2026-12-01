@@ -1,24 +1,21 @@
-//! 目录监听的任务编排用例。
-//!
-//! 只有「跨多方」的操作才放这里：查 DB 遍历所有目录 + 启停多个 task。
-//! 单目录一对一操作（如 set_watched_interval）留在 command 层即可，
-//! 不必为了分层而套一层用例。
+//! 目录监听用例编排：授权、建夹、同步、启停/周期管理与失效清理。
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use tauri::Manager;
 use tokio::sync::Mutex;
 
+use super::effects::watched as watched_effects;
 use super::{video_thumbnail, AppServices};
 use crate::context::AppContext;
 use crate::entities::watched_folder;
+use crate::platform::asset_scope;
 use crate::services::watched_folder_service;
 use crate::tasks::registry::TaskRegistry;
 use crate::tasks::watched_folder::{watched_scan_key, WatchedFolderTask};
-
 /// 从 DB 读所有开启监听的目录，补齐缺失的 task；已存在的 task 不动，
 /// 以免打乱其 sleep 计时。`skip_folder_id` 用于进夹时暂停当前夹。
 pub async fn ensure_tasks(
@@ -69,27 +66,92 @@ pub async fn set_active_view(svc: &AppServices<'_>, active_id: i32) -> Result<()
 
 // ==================== ctx 编排：service 只做 DB，这里补副作用 ====================
 
-use super::effects::watched as watched_effects;
-
 /// app data 下的缩略图目录。
 fn thumbnails_dir(ctx: &AppContext) -> Result<PathBuf> {
     Ok(ctx.app_handle.path().app_data_dir()?.join("thumbnails"))
 }
 
-/// app data 下的监听源文件模拟回收站目录（非 Windows）。
-fn watched_trash_dir(ctx: &AppContext) -> Result<PathBuf> {
-    Ok(ctx.app_handle.path().app_data_dir()?.join("watched-trash"))
+/// 添加监听目录（新建或重选失效路径重新激活）并同步后台任务状态。
+pub async fn add_folder(
+    svc: &AppServices<'_>,
+    path: &str,
+) -> Result<watched_folder_service::AddWatchedFolderResult> {
+    let result = create_or_reactivate(svc.ctx, path).await?;
+    // 新目录默认 enabled=0，因此这里不会有 task；仍调用一次保证状态一致。
+    ensure_tasks(svc.scheduler, svc.ctx, None).await?;
+    Ok(result)
 }
 
+/// 手动移除监听目录：先停后台扫描 task，再清理 DB/缩略图并 reconcile + emit。
+pub async fn remove_folder_and_stop(svc: &AppServices<'_>, folder_id: i32) -> Result<()> {
+    svc.scheduler
+        .lock()
+        .await
+        .stop(&watched_scan_key(folder_id));
+    remove_folder(svc.ctx, folder_id).await
+}
+
+/// 开启 / 关闭单个目录的后台扫描：校验路径有效 → 写 DB → 起停对应 task（不立即触发扫描）。
+pub async fn set_enabled(svc: &AppServices<'_>, folder_id: i32, enabled: bool) -> Result<()> {
+    let interval_ms = if enabled {
+        let folder = watched_folder::Entity::find_by_id(folder_id)
+            .one(&svc.ctx.db)
+            .await?
+            .ok_or_else(|| anyhow!("监听目录不存在"))?;
+        if folder.valid != 1 {
+            bail!("路径已失效，无法开启监听");
+        }
+        Some(folder.scan_interval_ms as i64)
+    } else {
+        None
+    };
+
+    watched_folder_service::set_enabled(&svc.ctx.db, folder_id, enabled).await?;
+
+    let mut reg = svc.scheduler.lock().await;
+    let key = watched_scan_key(folder_id);
+    if let Some(interval_ms) = interval_ms {
+        if !reg.is_running(&key) {
+            reg.spawn(
+                key,
+                WatchedFolderTask {
+                    folder_id,
+                    interval_ms,
+                },
+            );
+        }
+    } else {
+        reg.stop(&key);
+    }
+    Ok(())
+}
+
+/// 修改某目录的扫描周期（毫秒）：写 DB，若 task 正在运行则重启重新计时。
+pub async fn set_interval(svc: &AppServices<'_>, folder_id: i32, interval_ms: i64) -> Result<i64> {
+    let value = watched_folder_service::set_interval(&svc.ctx.db, folder_id, interval_ms).await?;
+
+    let mut reg = svc.scheduler.lock().await;
+    let key = watched_scan_key(folder_id);
+    if reg.is_running(&key) {
+        reg.restart(
+            key,
+            WatchedFolderTask {
+                folder_id,
+                interval_ms: value,
+            },
+        );
+    }
+    Ok(value)
+}
 /// 新建 / 重选：授权 → DB 建夹建行 → 首次同步 → emit。
 /// 授权必须在写库之前：scope 失败不能留下半截状态。
 pub async fn create_or_reactivate(
     ctx: &AppContext,
     path: &str,
 ) -> Result<watched_folder_service::AddWatchedFolderResult> {
-    let canonical = crate::services::watched_folder_service::canonicalize_dir(path)?;
+    let canonical = watched_folder_service::canonicalize_dir(path)?;
     // 「移除时不 forbid」的语义见 service::remove_folder 注释。
-    crate::platform::asset_scope::grant(&ctx.app_handle, &canonical)?;
+    asset_scope::grant(&ctx.app_handle, &canonical)?;
 
     let mut result = watched_folder_service::create_folder(&ctx.db, &canonical).await?;
     let report = match watched_folder_service::sync_folder(
@@ -123,14 +185,8 @@ pub async fn create_or_reactivate(
     Ok(result)
 }
 
-/// 手动移除：DB 清理 + 删缩略图 + reconcile + emit。
-pub async fn remove_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
-    let collection_id = watched_folder::Entity::find_by_id(folder_id)
-        .one(&ctx.db)
-        .await?
-        .map(|f| f.collection_id)
-        .unwrap_or(None);
-    let thumbs = watched_folder_service::remove_folder(&ctx.db, folder_id).await?;
+/// 移除/失效后的统一清理收尾：删缩略图文件 → reconcile → emit。
+async fn finish_folder_cleanup(ctx: &AppContext, collection_id: Option<i32>, thumbs: Vec<PathBuf>) {
     for path in thumbs {
         if let Err(e) = std::fs::remove_file(&path) {
             log::warn!("[Watched] 清理缩略图失败 {path:?}: {e}");
@@ -138,24 +194,28 @@ pub async fn remove_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
     }
     watched_effects::reconcile(ctx).await;
     watched_effects::emit_changed(&ctx.app_handle, collection_id);
+}
+
+async fn find_collection_id(ctx: &AppContext, folder_id: i32) -> Result<Option<i32>> {
+    Ok(watched_folder::Entity::find_by_id(folder_id)
+        .one(&ctx.db)
+        .await?
+        .and_then(|f| f.collection_id))
+}
+
+/// 手动移除：DB 清理 + 删缩略图 + reconcile + emit。
+pub async fn remove_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
+    let collection_id = find_collection_id(ctx, folder_id).await?;
+    let thumbs = watched_folder_service::remove_folder(&ctx.db, folder_id).await?;
+    finish_folder_cleanup(ctx, collection_id, thumbs).await;
     Ok(())
 }
 
 /// 路径失效：DB 清理 + 删缩略图 + reconcile + emit。
 pub async fn invalidate_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
-    let collection_id = watched_folder::Entity::find_by_id(folder_id)
-        .one(&ctx.db)
-        .await?
-        .map(|f| f.collection_id)
-        .unwrap_or(None);
+    let collection_id = find_collection_id(ctx, folder_id).await?;
     let thumbs = watched_folder_service::invalidate_folder(&ctx.db, folder_id).await?;
-    for path in thumbs {
-        if let Err(e) = std::fs::remove_file(&path) {
-            log::warn!("[Watched] 清理缩略图失败 {path:?}: {e}");
-        }
-    }
-    watched_effects::reconcile(ctx).await;
-    watched_effects::emit_changed(&ctx.app_handle, collection_id);
+    finish_folder_cleanup(ctx, collection_id, thumbs).await;
     Ok(())
 }
 
@@ -229,9 +289,4 @@ pub async fn sync_by_collection(
     // 进夹 / 手动 refresh：等待抽帧完成再返回，封面随本次 refresh 可见。
     video_thumbnail::await_video_thumbnails(ctx, report.new_videos.clone()).await;
     Ok(report)
-}
-
-/// 源文件移入回收站：路径由 AppContext 计算，service 只做文件操作。
-pub async fn recycle_source_file(ctx: &AppContext, path: &std::path::Path) -> Result<()> {
-    watched_folder_service::recycle_source_file(&watched_trash_dir(ctx)?, path).await
 }

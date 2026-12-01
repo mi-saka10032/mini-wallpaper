@@ -18,6 +18,11 @@ use tokio::task::JoinHandle;
 use super::{TaskDeps, TaskSpawner};
 use crate::context::AppContext;
 use crate::events::{FullscreenChangedPayload, TypedEmit};
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry::{
+    foreground_window, is_own_wallpaper_window, is_shell_window, monitor_info_from_window,
+    window_rect,
+};
 
 /// 全屏检测定时器在 TaskRegistry 中的 key
 pub const FULLSCREEN_TIMER_KEY: &str = "fullscreen_detector";
@@ -77,11 +82,6 @@ impl TaskSpawner for FullscreenDetectionTask {
 /// 3. 比对窗口矩形与所在显示器矩形，完全覆盖即视为全屏
 #[cfg(target_os = "windows")]
 fn check_fullscreen() -> bool {
-    use crate::platform::windows::monitor_geometry::{
-        foreground_window, is_own_wallpaper_window, is_shell_window, monitor_info_from_window,
-        window_rect,
-    };
-
     let Some(hwnd) = foreground_window() else {
         return false;
     };

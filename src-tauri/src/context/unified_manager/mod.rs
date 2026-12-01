@@ -1,18 +1,7 @@
-//! 统一壁纸管理器（架构重整 Phase 2）
+//! 统一壁纸管理器
 //!
-//! 围绕 `monitor_id` 统一管理 Native surface 与 WebView 窗口的匹配关系，
-//! 是后续 action → reconcile 派发的唯一入口。
-//!
-//! 本阶段采用**组合复用**而非物理合并：`RenderCoordinator` 与
-//! `WallpaperWindowManager` 的既有逻辑保持不动，由 Manager 在 init 阶段
-//! 统一做显示器枚举、几何登记与首帧建窗。这样既能让 Rust 侧成为建窗发起方，
-//! 又避免一次性搬动 1200+ 行 Windows-only 渲染代码带来的不可验证风险；
-//! 待 Phase 3 把散落的调用点全部收编后，再收口两者边界。
-
-// init 的建窗主体是 Windows-only 分支，且 reconcile 的对外查询方法要到 Phase 3
-// 才被调用；非 Windows 目标与当前阶段都会把它们判为未使用。Phase 3 接线后移除本行。
-#![allow(dead_code)]
-
+//! 围绕 `monitor_id` 统一管理 Native surface 与 WebView 窗口的路由与生命周期，
+//! 是 action → reconcile 副作用派发的唯一入口。
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -25,7 +14,7 @@ use crate::platform::wallpaper_renderer::{
 };
 
 use crate::context::unified_manager::engine::{
-    ConfigSnapshot, DispatchAction, GlobalSnapshot, MonitorSnapshot, DEFAULT_DISPLAY_MODE,
+    ConfigSnapshot, DispatchAction, GlobalSnapshot, MonitorSnapshot,
 };
 pub mod engine;
 pub mod errors;
@@ -38,9 +27,12 @@ pub mod webview;
 // 调用方不必依赖 engine 内部路径。
 pub use engine::ReconcileScope;
 
-use crate::dto::app_setting_dto::keys as setting_keys;
+use crate::dto::app_setting_dto::{keys as setting_keys, DEFAULT_DISPLAY_MODE};
+use crate::entities::monitor_config;
 use crate::events::{ExtendViewportPayload, TypedEmitTo};
 use crate::platform::wallpaper_renderer::group_viewports;
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry::MonitorInfo;
 use crate::services::{app_setting_service, monitor_config_service};
 
 /// 单个物理显示器在 Manager 内的登记项。
@@ -57,9 +49,7 @@ pub struct MonitorSlot {
 /// 把 Win32 的 `MONITORINFOEXW` 矩形转成渲染契约使用的 x/y/width/height。
 /// 两套 MonitorRect 同名但语义不同，转换集中在此处，避免散落各处手写。
 #[cfg(target_os = "windows")]
-fn to_render_rect(
-    info: &crate::platform::windows::monitor_geometry::MonitorInfo,
-) -> (String, MonitorRect, u32) {
+fn to_render_rect(info: &MonitorInfo) -> (String, MonitorRect, u32) {
     (
         info.rect.device_name.clone(),
         MonitorRect {
@@ -75,7 +65,7 @@ fn to_render_rect(
 /// 从 DB 的 monitor_configs + app_setting 白名单构建初始快照。
 /// 纯函数，便于单测；字段范围与 `ctx::reconcile` 保持一致（仅窗口相关三项）。
 pub fn build_snapshot(
-    configs: &[crate::entities::monitor_config::Model],
+    configs: &[monitor_config::Model],
     display_mode: String,
     volume: u32,
 ) -> ConfigSnapshot {
@@ -244,14 +234,6 @@ impl UnifiedWallpaperManager {
         let viewports = group_viewports(&monitors)?;
         let (_, viewport) = viewports.into_iter().find(|(id, _)| id == monitor_id)?;
         Some(ExtendViewportPayload::from_physical(viewport, slot.dpi))
-    }
-
-    pub fn observed(&self) -> &ConfigSnapshot {
-        &self.observed
-    }
-
-    pub fn slots(&self) -> &HashMap<String, MonitorSlot> {
-        &self.slots
     }
 }
 

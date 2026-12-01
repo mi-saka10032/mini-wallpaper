@@ -1,15 +1,45 @@
-//! 壁纸相关用例：删除 / 彻底删除。
+//! 壁纸相关用例：导入、删除 / 彻底删除。
 //!
-//! 两个 command 过去各自重复「预查受影响 config → 写库 → 删除联动」三步，
+//! 两个删除 command 过去各自重复「预查受影响 config → 写库 → 删除联动」三步，
 //! 差异仅在软删除还是硬删除，因此合并为一个用例 + 模式参数。
 
 use std::collections::HashSet;
 
 use anyhow::Result;
+use tauri::Manager;
 
-use super::{effects::AppEffects, AppServices};
+use super::{effects::AppEffects, trash, video_thumbnail, AppServices};
+use crate::context::AppContext;
+use crate::entities::wallpaper;
+use crate::services::watched_folder_service::VideoThumbSource;
 use crate::services::{monitor_config_service, wallpaper_service};
 
+/// 导入本地壁纸：复制入库 + 图片/GIF 缩略图生成 + 前台等待视频缩略图落盘。
+pub async fn import_wallpapers(
+    ctx: &AppContext,
+    paths: Vec<String>,
+) -> Result<Vec<wallpaper::Model>> {
+    let app_data_dir = ctx.app_handle.path().app_data_dir()?;
+    let wallpapers_dir = app_data_dir.join("wallpapers");
+    let thumbnails_dir = app_data_dir.join("thumbnails");
+
+    let models =
+        wallpaper_service::import_batch(&ctx.db, paths, &wallpapers_dir, &thumbnails_dir).await?;
+    // 前台导入：等待抽帧完成后再返回，封面对用户立即可见。
+    video_thumbnail::await_video_thumbnails(
+        ctx,
+        models
+            .iter()
+            .filter(|m| m.r#type == "video")
+            .map(|m| VideoThumbSource {
+                id: m.id,
+                file_path: m.file_path.clone(),
+            })
+            .collect(),
+    )
+    .await;
+    Ok(models)
+}
 /// 删除方式：影响调用哪个数据层写入，联动逻辑完全相同。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeletionMode {
@@ -38,7 +68,7 @@ pub async fn delete_wallpapers(
     // 2. 数据层写入
     let deleted = match mode {
         DeletionMode::Trash => wallpaper_service::trash_batch(&svc.ctx.db, ids).await?,
-        DeletionMode::Purge => crate::application::trash::purge_batch(svc.ctx, ids).await?,
+        DeletionMode::Purge => trash::purge_batch(svc.ctx, ids).await?,
     };
 
     // 3. 联动（定时器 + 窗口 + reconcile）：由 TaskRegistry 内部的 effects 完成，

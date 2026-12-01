@@ -26,6 +26,9 @@ use std::sync::Arc;
 use log::{info, warn};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
+use crate::context::AppContext;
+#[cfg(target_os = "windows")]
+use crate::platform::windows::monitor_geometry;
 /// 单个 Toast 条目
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -174,7 +177,7 @@ impl ToastManager {
             // 检查窗口是否仍然存在（可能已被用户手动关闭）
             if app_handle.get_webview_window(&toast_label).is_some() {
                 // 确保 Vec 状态与窗口销毁同步、剩余 Toast 正确重排
-                let ctx = app_handle.state::<Arc<crate::context::AppContext>>();
+                let ctx = app_handle.state::<Arc<AppContext>>();
                 let mut mgr = ctx.toast_manager.lock().await;
                 mgr.close_toast(&toast_label);
             }
@@ -309,7 +312,7 @@ impl ToastManager {
     /// 避免因拿不到 scale 就整体放弃活跃屏定位。
     #[cfg(target_os = "windows")]
     fn resolve_active_monitor_rect(&self) -> Option<(i32, i32, i32, i32, f64)> {
-        let active = crate::platform::windows::monitor_geometry::active_monitor()?;
+        let active = monitor_geometry::active_monitor()?;
 
         let scale = self
             .app_handle

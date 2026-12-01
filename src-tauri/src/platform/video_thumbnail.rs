@@ -11,13 +11,7 @@
 //! 栈变量声明顺序 `com` → `mf` 保证 drop 逆序（先 MFShutdown 再 CoUninitialize）。
 
 #[cfg(not(target_os = "windows"))]
-use std::path::{Path, PathBuf};
-
-/// 抽取视频的一帧，返回 WebP 字节。Windows 以外平台无实现。
-#[cfg(not(target_os = "windows"))]
-pub fn extract_video_thumbnail(_path: &Path) -> anyhow::Result<Vec<u8>> {
-    anyhow::bail!("video thumbnail extraction is not supported on this platform")
-}
+use std::path::PathBuf;
 
 /// 同步抽取一批（供调用方在 blocking 线程中 await）。非 Windows 返回空。
 #[cfg(not(target_os = "windows"))]
@@ -62,6 +56,7 @@ mod windows_impl {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::System::Variant::VT_I8;
 
+    use crate::utils::fs::ensure_dir;
     /// COM 初始化守卫：抽帧线程不跑消息泵，用 MTA（与 audio worker 一致）。
     struct ComScope {
         owns: bool,
@@ -276,6 +271,10 @@ mod windows_impl {
         items: Vec<(i32, PathBuf)>,
         thumbnails_dir: PathBuf,
     ) -> Vec<(i32, PathBuf)> {
+        if let Err(e) = ensure_dir(&thumbnails_dir) {
+            log::warn!("[VideoThumb] 创建缩略图目录失败: {:#}", e);
+            return vec![];
+        }
         // 声明顺序即 drop 逆序：mf 先 shutdown，com 后 uninitialize。
         let _com = ComScope::init();
         if let Err(e) = MfScope::acquire() {

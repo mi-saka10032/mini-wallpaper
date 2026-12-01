@@ -44,6 +44,9 @@ const VALID_KEYS: &[&str] = &[
 /// 回收站保留天数默认值（天）
 pub const DEFAULT_TRASH_RETENTION_DAYS: i64 = 30;
 
+/// display_mode 默认值（与 `DisplayMode::Independent.as_str()` 一致）
+pub const DEFAULT_DISPLAY_MODE: &str = "independent";
+
 /// 允许的 display_mode 枚举值
 const VALID_DISPLAY_MODES: &[&str] = &["independent", "mirror", "extend"];
 

@@ -73,7 +73,14 @@ const COMMAND_SIGNALS: Record<string, readonly Signal[]> = {
   // SYNC_WATCHED_FOLDER / SET_ACTIVE_VIEW 刻意不映射：前者在 refreshView
   // 内部调用，若发 VIEW 会触发 sync()→refreshView()→再同步的死循环。
   [COMMANDS.ADD_WATCHED_FOLDER]: [Signal.VIEW, Signal.COLLECTIONS],
-  [COMMANDS.REMOVE_WATCHED_FOLDER]: [Signal.VIEW, Signal.COLLECTIONS],
+  // 移除/失效会硬删该目录全部壁纸（含回收站内的与「我喜欢」的），
+  // 回收站与红心快照也要重取，否则残留幽灵条目/死 id。
+  [COMMANDS.REMOVE_WATCHED_FOLDER]: [
+    Signal.VIEW,
+    Signal.COLLECTIONS,
+    Signal.FAVORITES,
+    Signal.TRASH,
+  ],
 };
 
 interface PubSubState {

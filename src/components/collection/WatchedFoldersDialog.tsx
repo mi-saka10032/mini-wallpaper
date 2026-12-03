@@ -34,6 +34,7 @@ import {
   WATCHED_PATH_INVALID,
 } from "@/api/watchedFolder";
 import type { AddWatchedFolderResult, WatchedFolderView } from "@/api/config";
+import { useWallpaperStore } from "@/stores/wallpaperStore";
 
 interface WatchedFoldersDialogProps {
   /** 新增成功后关闭本弹窗，由外层打开独立的名称确认弹窗 */
@@ -102,6 +103,15 @@ const WatchedFoldersDialog: React.FC<WatchedFoldersDialogProps> = ({
       try {
         const report = await syncWatchedFolder(folder.collection_id);
         toast.success(t("watched.rescanDone", { count: report.added }));
+        if (report.added > 0 || report.updated > 0 || report.removed > 0) {
+          const store = useWallpaperStore.getState();
+          // 同步全局基础缓存，否则 Monitor 缩略图 / 全部文件网格看不到新图。
+          await store.fetchWallpapers();
+          // 若当前正看这个监听夹，网格也要跟着刷新（弹窗是模态，遮罩被挡住）。
+          if (store.activeId === folder.collection_id) {
+            await store.refreshView();
+          }
+        }
         await refresh();
       } catch (e) {
         const message = String(e);

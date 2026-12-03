@@ -120,9 +120,15 @@ const App: React.FC = () => {
     });
   }, []);
 
-  // 视频封面异步生成完成：只提示用户，不强制刷新视图
-  useTauriEvent(EVENTS.VIDEO_THUMBNAIL_READY, () => {
-    toast.success(t("main.videoThumbnailReady"));
+  // 后台视频抽帧完成：后端已带 ids，静默回写 thumb_path 到两份快照，
+  // 不再提示「请刷新」——封面随本次事件立即可见。
+  useTauriEvent(EVENTS.VIDEO_THUMBNAIL_READY, ({ ids }) => {
+    if (ids.length > 0) {
+      void useWallpaperStore
+        .getState()
+        .refreshByIds(ids)
+        .catch(() => {});
+    }
   });
 
   // 后端快捷键 / 托盘触发的收藏变更不经过前端 invoke，需手动发布
@@ -146,7 +152,19 @@ const App: React.FC = () => {
     if (invalidated_collection_id !== null && activeId === invalidated_collection_id) {
       void setActiveId(LIBRARY_VIEW_ID);
     }
-    publish([Signal.VIEW, Signal.COLLECTIONS]);
+    // 移除/失效会硬删该目录全部壁纸（含回收站内与「我喜欢」中的），
+    // 红心与回收站快照必须同步重取，否则残留幽灵条目/死 id。
+    publish([Signal.VIEW, Signal.COLLECTIONS, Signal.FAVORITES, Signal.TRASH]);
+  });
+
+  // 后台扫描在旁路写入壁纸（新增/改/删）后只刷基础缓存与引用快照，
+  // 不经过 Signal.VIEW（那会在监听夹视图下二次触发 syncWatchedFolder）。
+  useTauriEvent(EVENTS.WALLPAPERS_CHANGED, () => {
+    void useWallpaperStore
+      .getState()
+      .fetchWallpapers()
+      .catch(() => {});
+    publish([Signal.COLLECTIONS, Signal.FAVORITES, Signal.TRASH]);
   });
 
   useTauriEvent(EVENTS.RENDERER_ERROR, ({ monitor_id, message, code }) => {

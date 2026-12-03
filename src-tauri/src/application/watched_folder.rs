@@ -12,6 +12,7 @@ use super::effects::watched as watched_effects;
 use super::{video_thumbnail, AppServices};
 use crate::context::AppContext;
 use crate::entities::watched_folder;
+use crate::events::{TypedEmit, WallpapersChangedPayload};
 use crate::platform::asset_scope;
 use crate::services::watched_folder_service;
 use crate::tasks::registry::TaskRegistry;
@@ -249,6 +250,13 @@ pub async fn probe_and_sync_one(
         watched_effects::reconcile(ctx).await;
     }
     video_thumbnail::schedule_video_thumbnails(ctx, report.new_videos.clone());
+    // 后台扫描的成员增删改只刷基础快照：走 wallpapers-changed，不经过
+    // Signal.VIEW，避免对用户正在看的其它监听夹二次触发 syncWatchedFolder。
+    if report.added > 0 || report.updated > 0 || report.removed > 0 {
+        if let Err(e) = ctx.app_handle.typed_emit(&WallpapersChangedPayload) {
+            log::warn!("[Watched] wallpapers-changed 发送失败: {e}");
+        }
+    }
     Ok(report)
 }
 

@@ -114,7 +114,15 @@ async function fetchViewData(activeId: number): Promise<Wallpaper[] | null> {
   const isWatched =
     activeId > LIBRARY_VIEW_ID &&
     useCollectionStore.getState().collections.find((c) => c.id === activeId)?.kind === "watched";
-  if (isWatched) await syncWatchedFolder(activeId);
+  if (isWatched) {
+    const report = await syncWatchedFolder(activeId);
+    // 监听夹 sync 可能新增/改/删壁纸：全局基础缓存 wallpapers 需同步，
+    // 否则 Monitor 缩略图、单张下拉框、picker 等读取 wallpapers 处都缺数据。
+    // 直接全量重取（不经过 Signal.VIEW，避免 refreshView→sync 死循环）。
+    if (report.added > 0 || report.updated > 0 || report.removed > 0) {
+      await useWallpaperStore.getState().fetchWallpapers();
+    }
+  }
   return fetchViewList(activeId);
 }
 
@@ -226,19 +234,30 @@ export const useWallpaperStore = create<WallpaperState>((set, get) => ({
 
   refreshByIds: async (ids: number[]) => {
     const results = await Promise.all(ids.map((id) => fetchWallpaperById(id)));
-    // 同一壁纸对象可能同时存在于 wallpapers 与 viewWallpapers（收藏夹视图），
-    // 两处都要替换，否则缩略图在其中一个视图里不更新
+    const found = results.filter((wp): wp is Wallpaper => wp !== null);
+    // viewWallpapers 只替换已存在项：它是当前视图成员快照，追加会让
+    // 不属于本视图的壁纸混入网格。
     const replaceIn = (list: Wallpaper[]) => {
       const updated = [...list];
-      for (const wp of results) {
-        if (!wp) continue;
+      for (const wp of found) {
         const idx = updated.findIndex((w) => w.id === wp.id);
         if (idx >= 0) updated[idx] = wp;
       }
       return updated;
     };
+    // wallpapers 是全局基础缓存：旁路写入（后台扫描/抽帧）产生的缺失项
+    // 必须追加，否则 Monitor 缩略图兜底时永远查不到。
+    const upsertBase = (list: Wallpaper[]) => {
+      const updated = [...list];
+      for (const wp of found) {
+        const idx = updated.findIndex((w) => w.id === wp.id);
+        if (idx >= 0) updated[idx] = wp;
+        else updated.push(wp);
+      }
+      return updated;
+    };
     set((state) => ({
-      wallpapers: replaceIn(state.wallpapers),
+      wallpapers: upsertBase(state.wallpapers),
       viewWallpapers: replaceIn(state.viewWallpapers),
     }));
   },

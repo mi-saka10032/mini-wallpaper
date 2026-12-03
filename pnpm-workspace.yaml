@@ -1,2 +1,7 @@
+# 单包工作区：根目录即唯一包。pnpm 9 起工作区 yaml 必须显式声明 packages，
+# 否则启动即报「packages field missing or empty」。
+packages:
+  - "."
+
 allowBuilds:
   esbuild: false

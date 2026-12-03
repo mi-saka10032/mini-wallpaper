@@ -14,6 +14,7 @@ export function useMonitorSettings() {
   const collections = useCollectionStore((s) => s.collections);
   const fetchCollections = useCollectionStore((s) => s.fetchCollections);
   const wallpapers = useWallpaperStore((s) => s.wallpapers);
+  const fetchWallpapers = useWallpaperStore((s) => s.fetchWallpapers);
 
   // 全局 display_mode（从 app_setting 读取）
   const displayMode = useSettingStore(
@@ -82,7 +83,8 @@ export function useMonitorSettings() {
 
   const handleRefresh = useCallback(() => {
     void fetchConfigs();
-  }, [fetchConfigs]);
+    void fetchWallpapers();
+  }, [fetchConfigs, fetchWallpapers]);
 
   return {
     loading,

@@ -4,6 +4,7 @@ import type { MonitorConfig } from "@/api/config";
 import { getMonitorConfigs, upsertMonitorConfig, deleteMonitorConfig } from "@/api/monitorConfig";
 import { invoke } from "@/api/invoke";
 import { COMMANDS } from "@/api/config";
+import { useWallpaperStore } from "@/stores/wallpaperStore";
 
 interface MonitorConfigState {
   configs: MonitorConfig[];
@@ -70,6 +71,12 @@ export const useMonitorConfigStore = create<MonitorConfigState>((set) => ({
               c.monitor_id === monitor_id ? { ...c, wallpaper_id } : c,
             ),
           }));
+          // 旁路写入（快捷键/轮播/托盘）可能切到基础缓存未覆盖的壁纸：
+          // 兜底按 id 补拉，避免 Monitor 缩略图一直显示占位。
+          const wpStore = useWallpaperStore.getState();
+          if (!wpStore.wallpapers.some((w) => w.id === wallpaper_id)) {
+            void wpStore.refreshByIds([wallpaper_id]).catch(() => {});
+          }
         });
       }
 

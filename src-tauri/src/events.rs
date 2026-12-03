@@ -287,3 +287,15 @@ pub struct WatchedFoldersChangedPayload {
 impl EventPayload for WatchedFoldersChangedPayload {
     const EVENT_NAME: &'static str = "watched-folders-changed";
 }
+
+/// 壁纸快照变更事件：后台扫描等旁路写入改变了 `wallpapers` 集合时通知主窗口。
+///
+/// 与 [`WatchedFoldersChangedPayload`] 的区别：后者是目录生命周期（新建/移除/失效），
+/// 前端收到后会回退当前视图并全视图重取（可能对用户正在看的其它监听夹二次触发 sync）；
+/// 本事件只刷新基础 `wallpapers` 缓存与受影响的三份引用快照，不触发视图重同步。
+#[derive(Clone, Serialize)]
+pub struct WallpapersChangedPayload;
+
+impl EventPayload for WallpapersChangedPayload {
+    const EVENT_NAME: &'static str = "wallpapers-changed";
+}

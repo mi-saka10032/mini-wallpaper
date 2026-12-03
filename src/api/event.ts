@@ -32,6 +32,8 @@ export const EVENTS = {
   EXTEND_VIEWPORT: "extend-viewport",
   /** 监听目录生命周期变化（新建 / 移除 / 路径失效清库删夹） */
   WATCHED_FOLDERS_CHANGED: "watched-folders-changed",
+  /** 后台扫描等旁路写入改变壁纸集合（只刷基础快照，不重同步其它监听夹） */
+  WALLPAPERS_CHANGED: "wallpapers-changed",
 } as const;
 
 /** 壁纸变更事件 payload */
@@ -126,6 +128,7 @@ export interface EventMap {
   [EVENTS.RENDERER_ERROR]: RendererErrorPayload;
   [EVENTS.EXTEND_VIEWPORT]: ExtendViewportPayload;
   [EVENTS.WATCHED_FOLDERS_CHANGED]: { invalidated_collection_id: number | null };
+  [EVENTS.WALLPAPERS_CHANGED]: Record<string, never>;
 }
 
 /** extend 视口 payload（字段单位已是 CSS 像素，前端零计算） */

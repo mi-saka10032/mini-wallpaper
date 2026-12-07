@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 
-use super::{effects::AppEffects, AppServices};
+use super::{
+    effects::{deletion, favorite, AppEffects},
+    AppServices,
+};
 use crate::entities::collection;
 use crate::services::{collection_service, monitor_config_service, tag_collection_service};
 
@@ -16,9 +19,14 @@ pub async fn delete_collection(svc: &AppServices<'_>, collection_id: i32) -> Res
         monitor_config_service::get_configs_by_collection_id(&svc.ctx.db, collection_id).await?;
     collection_service::delete(&svc.ctx.db, collection_id).await?;
 
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.on_collection_deleted(&affected_configs).await;
+    let need_reconcile = {
+        let mut guard = svc.scheduler.lock().await;
+        let mut fx = AppEffects::new(svc.ctx, &mut guard);
+        fx.on_collection_deleted(&affected_configs).await
+    };
+    if need_reconcile {
+        deletion::finish_deletion_reconcile(svc.ctx).await;
+    }
     Ok(())
 }
 
@@ -38,18 +46,21 @@ pub async fn remove_wallpapers_from_collection(
         return Ok(removed);
     }
 
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.on_wallpapers_removed_from_collection(&bound_configs, collection_id, &removing_ids)
-        .await;
+    let need_reconcile = {
+        let mut guard = svc.scheduler.lock().await;
+        let mut fx = AppEffects::new(svc.ctx, &mut guard);
+        fx.on_wallpapers_removed_from_collection(&bound_configs, collection_id, &removing_ids)
+            .await
+    };
+    if need_reconcile {
+        deletion::finish_deletion_reconcile(svc.ctx).await;
+    }
     Ok(removed)
 }
 
 /// 切换「我喜欢」归属：红心按钮、托盘、全局快捷键共用这一用例。
 pub async fn toggle_favorite(svc: &AppServices<'_>, wallpaper_id: i32) -> Result<bool> {
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.toggle_favorite(wallpaper_id).await
+    favorite::toggle_favorite(svc, wallpaper_id).await
 }
 
 /// 新建标签收藏夹：tag 与 collection 原子创建（纯 DB，无额外副作用）。
@@ -64,8 +75,13 @@ pub async fn delete_tag_collection(svc: &AppServices<'_>, collection_id: i32) ->
         monitor_config_service::get_configs_by_collection_id(&svc.ctx.db, collection_id).await?;
     tag_collection_service::delete(&svc.ctx.db, collection_id).await?;
 
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.on_collection_deleted(&affected_configs).await;
+    let need_reconcile = {
+        let mut guard = svc.scheduler.lock().await;
+        let mut fx = AppEffects::new(svc.ctx, &mut guard);
+        fx.on_collection_deleted(&affected_configs).await
+    };
+    if need_reconcile {
+        deletion::finish_deletion_reconcile(svc.ctx).await;
+    }
     Ok(())
 }

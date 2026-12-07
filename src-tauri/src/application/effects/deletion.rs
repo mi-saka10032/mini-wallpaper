@@ -12,39 +12,25 @@ use log::{error, warn};
 use super::AppEffects;
 use crate::application::playlist;
 use crate::context::unified_manager::ReconcileScope;
-use crate::dto::app_setting_dto::keys as setting_keys;
+use crate::context::AppContext;
 use crate::dto::shortcut_dto::Direction;
 use crate::entities::monitor_config;
-use crate::services::{app_setting_service, collection_service, monitor_config_service};
+use crate::services::{collection_service, monitor_config_service};
 use crate::tasks::carousel::{carousel_key, CarouselTask};
+
+/// 一批删除联动写库与定时器调整完成后的统一收尾：在释放 `scheduler` 锁后调用，
+/// 一次 reconcile 覆盖全部受影响屏，再通知主窗口刷新 config。
+pub async fn finish_deletion_reconcile(ctx: &AppContext) {
+    let mut guard = ctx.unified_manager.lock().await;
+    if let Err(e) = guard.reconcile(ReconcileScope::All).await {
+        warn!("[TaskRegistry] 删除联动 reconcile 失败: {}", e);
+    }
+    // 结构拉平后 notify_config_refreshed 已在同一个 manager 上，无需换锁。
+    guard.notify_config_refreshed();
+}
 
 impl AppEffects<'_> {
     // ==================== 公共入口方法（供 Command 层调用） ====================
-
-    /// 一批删除联动写库完成后的统一收尾：一次 reconcile 覆盖全部受影响屏，
-    /// 再通知主窗口刷新 config。scope 取 All，因为删除联动可能影响多屏。
-    async fn finish_deletion_reconcile(&self) {
-        let ctx = self.app_context();
-        let mut guard = ctx.unified_manager.lock().await;
-        if let Err(e) = guard.reconcile(ReconcileScope::All).await {
-            warn!("[TaskRegistry] 删除联动 reconcile 失败: {}", e);
-        }
-        // 结构拉平后 notify_config_refreshed 已在同一个 manager 上，无需换锁。
-        guard.notify_config_refreshed();
-    }
-
-    /// 从 DB 读取 display_mode 并判断是否为同步模式（mirror / extend）
-    ///
-    /// 同步模式下所有显示器共享同一壁纸，切换时需广播到所有壁纸窗口。
-    pub async fn resolve_is_sync_mode(&self) -> bool {
-        let db = self.db();
-        let dm = app_setting_service::get(&db, setting_keys::DISPLAY_MODE)
-            .await
-            .unwrap_or(Some("independent".to_string()))
-            .unwrap_or_else(|| "independent".to_string());
-        monitor_config_service::is_sync_mode(&dm)
-    }
-
     /// 壁纸批量删除后的联动处理
     ///
     /// 适用于 `delete_wallpapers` command，封装了：
@@ -56,13 +42,14 @@ impl AppEffects<'_> {
     ///
     /// `affected_configs`: 删除前预查的受影响 config 快照
     /// `deleted_ids`: 被删除的壁纸 ID 集合
+    /// 返回 true 表示涉及受影响显示器，调用方需在释放 scheduler 锁后调用 `finish_deletion_reconcile`。
     pub async fn on_wallpapers_deleted(
         &mut self,
         affected_configs: &[monitor_config::Model],
         deleted_ids: &HashSet<i32>,
-    ) {
+    ) -> bool {
         if affected_configs.is_empty() {
-            return;
+            return false;
         }
 
         // —— 阶段 1：DB 写入 + 定时器管理（无渲染锁） ——
@@ -163,9 +150,7 @@ impl AppEffects<'_> {
                 .collect()
         };
         Self::check_orphaned_timers_inner(&db, self, &affected_mids).await;
-
-        // —— 阶段 2：一次 reconcile 统一派发全部窗口副作用 ——
-        self.finish_deletion_reconcile().await;
+        true
     }
 
     /// 收藏夹删除后的联动处理
@@ -176,10 +161,10 @@ impl AppEffects<'_> {
     /// - 场景 2c：显示器引用该收藏夹但有 wallpaper_id → 回退单张模式，停止定时器
     /// - 场景 2d：display_mode 同步模式下广播到所有窗口
     ///
-    /// `affected_configs`: 删除前预查的受影响 config 快照
-    pub async fn on_collection_deleted(&mut self, affected_configs: &[monitor_config::Model]) {
+    /// 返回 true 表示调用方需在释放 scheduler 锁后调用 `finish_deletion_reconcile`。
+    pub async fn on_collection_deleted(&mut self, affected_configs: &[monitor_config::Model]) -> bool {
         if affected_configs.is_empty() {
-            return;
+            return false;
         }
 
         // 定时器管理：collection_service::delete 已置空 monitor_config.collection_id，
@@ -187,9 +172,7 @@ impl AppEffects<'_> {
         for config in affected_configs {
             self.stop(&carousel_key(&config.monitor_id));
         }
-
-        // —— 一次 reconcile 统一派发全部窗口副作用 ——
-        self.finish_deletion_reconcile().await;
+        true
     }
 
     /// 从收藏夹移除壁纸后的联动处理
@@ -309,11 +292,7 @@ impl AppEffects<'_> {
             }
         }
 
-        // —— 阶段 2：一次 reconcile 统一派发全部窗口副作用 ——
-        if config_changed {
-            self.finish_deletion_reconcile().await;
-        }
-
+        // 调用方负责在释放 scheduler 锁后按返回值决定是否执行 finish_deletion_reconcile。
         config_changed
     }
 
@@ -325,16 +304,16 @@ impl AppEffects<'_> {
     /// 3. 一次 reconcile 统一通知壁纸窗口 + 主窗口缩略图
     /// 4. 如果有运行中的定时器，重置计时
     ///
-    /// 返回 true 表示成功切换了壁纸。
+    /// 返回 `Some(scope)` 表示 DB 与定时器已更新，调用方应在释放 `scheduler` 锁后执行 reconcile。
     pub async fn switch_to_adjacent_wallpaper(
         &mut self,
         config: &monitor_config::Model,
         direction: &Direction,
-    ) -> bool {
+    ) -> Option<ReconcileScope> {
         let db = self.db();
 
         if config.collection_id.is_none() {
-            return false;
+            return None;
         }
 
         // 统一用例按 play_mode 分流：random 消费环形牌堆、sequential 走原游标。
@@ -344,13 +323,13 @@ impl AppEffects<'_> {
 
         let wid = match new_wid {
             Ok(Some(wid)) => wid,
-            Ok(None) => return false,
+            Ok(None) => return None,
             Err(e) => {
                 warn!(
                     "[TaskRegistry] 获取相邻壁纸失败 {}: {}",
                     config.monitor_id, e
                 );
-                return false;
+                return None;
             }
         };
 
@@ -363,27 +342,12 @@ impl AppEffects<'_> {
                 Ok(v) => v,
                 Err(e) => {
                     error!("[TaskRegistry] 组写入失败 {}: {}", config.monitor_id, e);
-                    return false;
+                    return None;
                 }
             };
 
         // 组写入一次就是一次播放：同步组也只在这里记一次，不按屏重复计。
         self.record_wallpaper_play(Some(wid)).await;
-
-        // 单次 reconcile：同步组用 All，一次看到全量新状态，避免逐屏 attach 错开帧时钟。
-        // 收窄作用域：reconcile 结束后立即释放对 self 的借用，后面 restart 需要 &mut self。
-        {
-            let scope = if is_sync {
-                ReconcileScope::All
-            } else {
-                ReconcileScope::One(config.monitor_id.clone())
-            };
-            let ctx = self.app_context();
-            let mut guard = ctx.unified_manager.lock().await;
-            if let Err(e) = guard.reconcile(scope).await {
-                warn!("[TaskRegistry] 删除联动 reconcile 失败: {}", e);
-            }
-        }
 
         // 如果有运行中的定时器，重置计时
         let key = carousel_key(&config.monitor_id);
@@ -396,7 +360,11 @@ impl AppEffects<'_> {
             );
         }
 
-        true
+        Some(if is_sync {
+            ReconcileScope::All
+        } else {
+            ReconcileScope::One(config.monitor_id.clone())
+        })
     }
 
     // ==================== 内部辅助方法 ====================

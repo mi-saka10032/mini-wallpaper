@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::super::frames::SharedFrames;
 use super::decode;
-use crate::platform::wallpaper_renderer::FitMode;
+use crate::platform::wallpaper_renderer::{FitMode, RendererErrorCode, RuntimeErrorHandler};
 use crate::platform::windows::desktop_renderer::{send_acks, Ack};
 
 /// 图片解码并发上限：防止快速切换不同大图时无限 spawn 线程造成瞬时内存/显存暴涨。
@@ -118,7 +118,7 @@ impl ImageDecodeQueue {
     }
 
     /// 请求一次解码；若达到并发上限则进入单槽最新覆盖队列，等待槽位空出后调度。
-    /// worker 线程创建失败时会直接把 `Err` 回给等待方，保证调用方永不挂起。
+    /// worker 线程创建失败时会直接把 `Err` 回给等待方（若已超时则转运行时错误回调）。
     pub fn request(
         &mut self,
         device: &ID3D11Device,
@@ -129,6 +129,7 @@ impl ImageDecodeQueue {
         fit_mode: FitMode,
         crossfade: bool,
         ack: Option<Ack>,
+        on_runtime_error: &RuntimeErrorHandler,
     ) {
         let key = DecodeKey {
             path: path.clone(),
@@ -193,10 +194,10 @@ impl ImageDecodeQueue {
             return;
         }
 
-        self.spawn_worker(item);
+        self.spawn_worker(item, on_runtime_error);
     }
 
-    fn spawn_worker(&mut self, item: QueuedDecode) {
+    fn spawn_worker(&mut self, item: QueuedDecode, on_runtime_error: &RuntimeErrorHandler) {
         let QueuedDecode {
             generation,
             key,
@@ -251,12 +252,12 @@ impl ImageDecodeQueue {
             Err(err) => {
                 let message = format!("图片解码 worker 启动失败: {:#}", err);
                 log::error!("[ImageWorker] {}", message);
-                send_acks(acks, Err(message));
+                deliver_error_acks(acks, message, on_runtime_error);
             }
         }
     }
 
-    fn drain_queued(&mut self) {
+    fn drain_queued(&mut self, on_runtime_error: &RuntimeErrorHandler) {
         if self.pending.len() >= MAX_CONCURRENT_DECODES {
             return;
         }
@@ -267,13 +268,14 @@ impl ImageDecodeQueue {
             send_acks(queued.acks, Ok(()));
             return;
         }
-        self.spawn_worker(queued);
+        self.spawn_worker(queued, on_runtime_error);
     }
 
     /// 回收已完成解码；返回所有仍有效、可挂屏的结果。
     ///
-    /// 过期结果与解码失败都在本方法内部消化（回执按原语义处理），不会产出 `Ready`。
-    pub fn poll(&mut self) -> Vec<Ready> {
+    /// 过期结果与解码失败都在本方法内部消化；若调用方因 ack 超时已 drop receiver，
+    /// 失败结果会回退走 `on_runtime_error` 上报前端，避免晚到失败被静默吞掉。
+    pub fn poll(&mut self, on_runtime_error: &RuntimeErrorHandler) -> Vec<Ready> {
         let mut ready = Vec::new();
         while let Ok(DecodeResult { generation, result }) = self.decode_rx.try_recv() {
             let Some(pending) = self.pending.remove(&generation) else {
@@ -320,11 +322,11 @@ impl ImageDecodeQueue {
                 }
                 Err(message) => {
                     log::error!("[ImageWorker] {}", message);
-                    send_acks(pending.acks, Err(message));
+                    deliver_error_acks(pending.acks, message, on_runtime_error);
                 }
             }
         }
-        self.drain_queued();
+        self.drain_queued(on_runtime_error);
         ready
     }
 
@@ -368,5 +370,23 @@ fn merge_request(
     }
     if let Some(ack) = ack {
         target_acks.push(ack);
+    }
+}
+
+/// 优先经等待方 ack 回传错误；若所有等待方都已因超时 drop receiver，
+/// 则走运行时错误回调上报前端，避免慢解码失败被静默吞掉。
+fn deliver_error_acks(
+    acks: Vec<Ack>,
+    message: String,
+    on_runtime_error: &RuntimeErrorHandler,
+) {
+    let mut delivered = false;
+    for ack in acks {
+        if ack.send(Err(message.clone())).is_ok() {
+            delivered = true;
+        }
+    }
+    if !delivered {
+        on_runtime_error(RendererErrorCode::DecodeFailed, message);
     }
 }

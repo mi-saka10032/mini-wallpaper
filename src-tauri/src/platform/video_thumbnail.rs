@@ -277,10 +277,13 @@ mod windows_impl {
         }
         // 声明顺序即 drop 逆序：mf 先 shutdown，com 后 uninitialize。
         let _com = ComScope::init();
-        if let Err(e) = MfScope::acquire() {
-            log::warn!("[VideoThumb] MF 初始化失败，跳过整批: {:?}", e);
-            return vec![];
-        }
+        let _mf = match MfScope::acquire() {
+            Ok(guard) => guard,
+            Err(e) => {
+                log::warn!("[VideoThumb] MF 初始化失败，跳过整批: {:?}", e);
+                return vec![];
+            }
+        };
         let mut done = Vec::new();
         for (id, path) in items {
             match extract_one(&path) {

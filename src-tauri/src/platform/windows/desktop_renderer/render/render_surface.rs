@@ -102,6 +102,21 @@ pub struct RenderSurface {
     backbuffer_error_logged: bool,
 }
 
+/// 嵌入回滚守卫：embed_in_desktop 成功后、RenderSurface 构造完成前若任一步失败，
+/// 自动在 NativeWindow::drop（DestroyWindow）之前解除嵌入并注销 subclass_map。
+struct EmbedGuard {
+    hwnd: isize,
+    armed: bool,
+}
+
+impl Drop for EmbedGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            unembed_from_desktop(self.hwnd);
+        }
+    }
+}
+
 impl RenderSurface {
     /// 创建并嵌入壁纸窗口，再挂 swapchain / DirectComposition / RTV；
     /// 首帧前先 Present 一张全透明 backbuffer，避免默认黑色闪一下。
@@ -120,6 +135,11 @@ impl RenderSurface {
             EmbedPolicy::Native,
         )
         .context("原生壁纸窗口嵌入桌面失败")?;
+        // 声明在 window 之后：失败回滚时先 unembed（此时 HWND 仍有效），再 DestroyWindow。
+        let mut embed_guard = EmbedGuard {
+            hwnd: hwnd.0 as isize,
+            armed: true,
+        };
         window.show();
         window.normalize_native_ex_style()?;
 
@@ -132,6 +152,8 @@ impl RenderSurface {
             rect.height as u32,
         )?;
 
+        // RenderSurface 接管 embedded 生命周期，此后失败由 RenderSurface::drop 清理。
+        embed_guard.armed = false;
         let mut surface = Self {
             window,
             device: shared.device.clone(),

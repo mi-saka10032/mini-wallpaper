@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_WINDOWEDGE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
-use super::wndproc::{register_subclass, subclass_wndproc};
+use super::wndproc::{register_subclass, restore_and_unregister, subclass_wndproc};
 use super::EmbedPolicy;
 
 /// 显示器矩形区域（虚拟桌面物理坐标 + 物理分辨率）
@@ -103,6 +103,31 @@ unsafe fn measure_nc_offset(hwnd: HWND) -> NcOffset {
     }
 }
 
+/// 子类化回滚守卫：embed_window 在 register_subclass 之后若中途失败，自动还原 WndProc
+/// 并注销 subclass_map 条目，避免残留导致后续 HWND 复用踩野指针。
+struct SubclassGuard {
+    hwnd: HWND,
+    armed: bool,
+}
+
+impl SubclassGuard {
+    fn new(hwnd: HWND) -> Self {
+        Self { hwnd, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SubclassGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            restore_and_unregister(self.hwnd);
+        }
+    }
+}
+
 /// 将目标窗口嵌入指定 WorkerW 并定位到目标显示器区域
 pub(super) unsafe fn embed_window(
     hwnd: HWND,
@@ -112,7 +137,7 @@ pub(super) unsafe fn embed_window(
 ) -> Result<()> {
     // 1. 子类化 WndProc：拦截 WM_NCCALCSIZE
     let original_proc = GetWindowLongPtrW(hwnd, GWL_WNDPROC);
-    if original_proc != 0 {
+    let mut subclass_guard = if original_proc != 0 {
         register_subclass(hwnd, original_proc);
         let new_proc = subclass_wndproc as *const () as isize;
         SetWindowLongPtrW(hwnd, GWL_WNDPROC, new_proc);
@@ -120,9 +145,11 @@ pub(super) unsafe fn embed_window(
             "WndProc 已替换: orig=0x{:X}, new=0x{:X}",
             original_proc, new_proc
         );
+        Some(SubclassGuard::new(hwnd))
     } else {
         warn!("GetWindowLongPtrW(GWL_WNDPROC) 返回 0，跳过子类化");
-    }
+        None
+    };
 
     // 2. 清除窗口样式中的所有边框位
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -210,6 +237,8 @@ pub(super) unsafe fn embed_window(
     } else {
         info!("WM_NCCALCSIZE 拦截成功，NC 偏移已消除");
     }
-
+    if let Some(guard) = subclass_guard.as_mut() {
+        guard.disarm();
+    }
     Ok(())
 }

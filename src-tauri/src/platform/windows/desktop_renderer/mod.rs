@@ -11,7 +11,9 @@ mod device;
 mod decode;
 // 渲染层：SharedDevice 资源聚合 + 每屏 RenderSurface + 管线 / 合成链
 mod render;
-// 入口 / 编排层：跨三层协调，独立在根目录表达其"不属于任何单一层"的地位
+// 入口 / 编排层：跨三层协调，独立在根目录表达其"不属于任何单一层"的地位。
+// 异步视频打开队列与渲染循环同层：它登记请求并回执，不挂屏，也不下沉到 decode。
+mod pending_videos;
 mod renderer;
 
 pub use renderer::DesktopRenderer;

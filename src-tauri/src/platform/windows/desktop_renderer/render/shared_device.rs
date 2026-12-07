@@ -63,7 +63,7 @@ impl SharedDevice {
         })
     }
 
-    /// 发起一次非阻塞的视频打开请求；随后由 renderer 主循环逐帧调用 `poll_pending_video` 推进。
+    /// 发起一次非阻塞的视频打开请求；随后由打开队列逐帧调用 `poll_pending_video` 推进。
     pub fn begin_open_video(&self, path: &Path, volume: u32) -> Result<PendingVideoSession> {
         PendingVideoSession::start(&self.video_worker, path, volume)
     }

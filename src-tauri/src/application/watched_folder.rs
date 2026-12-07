@@ -220,24 +220,27 @@ pub async fn invalidate_folder(ctx: &AppContext, folder_id: i32) -> Result<()> {
     Ok(())
 }
 
-/// 后台探测一轮：失效时走带副作用的 invalidate，正常走纯 DB sync。
-pub async fn probe_and_sync_one(
-    ctx: &AppContext,
-    folder_id: i32,
-) -> Result<watched_folder_service::SyncReport> {
+/// 单轮后台探测结果：`Stop` 表示目录已移除/禁用/失效，扫描循环应立即退出。
+pub enum ProbeOutcome {
+    Synced(watched_folder_service::SyncReport),
+    Stop,
+}
+
+/// 后台探测一轮：失效时走带副作用的 invalidate 并通知任务自停，正常走纯 DB sync。
+pub async fn probe_and_sync_one(ctx: &AppContext, folder_id: i32) -> Result<ProbeOutcome> {
     let folder = watched_folder::Entity::find_by_id(folder_id)
         .one(&ctx.db)
         .await?;
     let Some(folder) = folder else {
-        return Ok(watched_folder_service::SyncReport::default());
+        return Ok(ProbeOutcome::Stop);
     };
     if folder.valid == 0 || folder.enabled == 0 {
-        return Ok(watched_folder_service::SyncReport::default());
+        return Ok(ProbeOutcome::Stop);
     }
     if !std::path::Path::new(&folder.path).is_dir() {
         log::warn!("[Watched] 目录失效，清库删夹: {}", folder.path);
         invalidate_folder(ctx, folder.id).await?;
-        return Ok(watched_folder_service::SyncReport::default());
+        return Ok(ProbeOutcome::Stop);
     }
     let report = watched_folder_service::sync_folder(
         &ctx.db,
@@ -257,7 +260,7 @@ pub async fn probe_and_sync_one(
             log::warn!("[Watched] wallpapers-changed 发送失败: {e}");
         }
     }
-    Ok(report)
+    Ok(ProbeOutcome::Synced(report))
 }
 
 /// 手动 / 进夹刷新：纯 DB sync + reconcile。

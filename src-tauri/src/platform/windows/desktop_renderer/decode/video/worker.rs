@@ -146,6 +146,18 @@ struct SharedState {
     generation: u64,
     /// 首帧 Blt 成功才置 true；renderer 在此前不采样，避免全 0 NV12 解成绿屏。
     ready: bool,
+    /// worker 中止该 session 时写入的错误原因；renderer 侧据此上报错误并停止复用。
+    failed: Option<String>,
+}
+
+/// 连续 VideoProcessorBlt 失败达到上限后终止 session，避免 1kHz 无上限空转。
+const MAX_CONSECUTIVE_BLT_FAILURES: u32 = 30;
+
+/// 单帧 sample 的 GPU 处理结果：把正常背压（renderer 未消费完）与真实 Blt 错误区分开。
+enum SampleProcessOutcome {
+    Produced,
+    Backpressure,
+    BltFailed(anyhow::Error),
 }
 
 /// worker 打开 session 后回传给 renderer 的共享纹理句柄与尺寸。
@@ -292,6 +304,8 @@ pub struct VideoPlayback {
     frame_duration: Duration,
     label: String,
     identity: VideoIdentity,
+    /// worker 中止该 session 后的错误是否已向 renderer 上报过，避免每帧重复刷屏。
+    failure_reported: bool,
 }
 
 impl VideoPlayback {
@@ -316,7 +330,17 @@ impl VideoPlayback {
         // 等 worker 首帧真正完成后再让 surface attach。这样 SetWallpaper 返回时视频已经
         // 可绘制，避免系统壁纸 → 空视频 surface → 首帧之间的黑屏窗口。
         let wait_deadline = Instant::now() + Duration::from_secs(10);
-        while !state.lock().unwrap().ready {
+        loop {
+            {
+                let shared = state.lock().unwrap();
+                if shared.ready {
+                    break;
+                }
+                if let Some(err) = &shared.failed {
+                    let _ = worker.send(WorkerCommand::CloseSession { id: session_id });
+                    return Err(anyhow::anyhow!("视频首帧解码失败 file={}: {}", label, err));
+                }
+            }
             if Instant::now() >= wait_deadline {
                 let _ = worker.send(WorkerCommand::CloseSession { id: session_id });
                 return Err(anyhow::anyhow!("等待视频首帧超时 file={}", label));
@@ -356,6 +380,7 @@ impl VideoPlayback {
             frame_duration: Duration::from_millis(40),
             label,
             identity,
+            failure_reported: false,
         })
     }
 
@@ -363,13 +388,28 @@ impl VideoPlayback {
         &self.identity
     }
 
+    /// worker 会话是否已因运行时错误中止；失败会话不可被后续切换复用。
+    pub fn is_failed(&self) -> bool {
+        self.state.lock().unwrap().failed.is_some()
+    }
+
     /// 每帧同步 worker 的 frame_time / frame_duration，并按视频时钟低频校准音频。
     /// 暂停时直接跳过，避免音频 seek 与暂停状态竞争。
     pub fn advance(&mut self, now: Instant) -> Result<()> {
+        let shared = self.state.lock().unwrap().clone();
+        if let Some(err) = shared.failed {
+            if let Some(audio) = self.audio.as_mut() {
+                audio.set_paused(true);
+            }
+            if !self.failure_reported {
+                self.failure_reported = true;
+                return Err(anyhow::anyhow!("视频解码会话中止 file={}: {}", self.label, err));
+            }
+            return Ok(());
+        }
         if self.paused_at.is_some() {
             return Ok(());
         }
-        let shared = self.state.lock().unwrap().clone();
         if shared.ready {
             self.frame_time = shared.frame_time;
             self.frame_duration = shared.frame_duration;
@@ -862,12 +902,13 @@ struct VideoSession {
     cycle_last_end: Duration,
     /// Blt 失败时暂存当前 sample，下一 tick 优先重试而不是丢帧。
     pending: Option<DecodedSample>,
+    /// 连续 Blt 失败计数（不含正常的 keyed-mutex 背压）；成功出帧清零，超限终止 session。
+    consecutive_blt_failures: u32,
     /// 以下四个是“只记一次”的诊断开关，避免高频日志刷屏。
     first_frame_logged: bool,
     stage_logged: bool,
     blt_error_logged: bool,
     decoder_desc_logged: bool,
-    // 必须最后 drop：先释放 SourceReader / view / texture，再关闭 device manager。
     gpu: WorkerGpu,
 }
 
@@ -994,6 +1035,7 @@ impl VideoSession {
             paused_at: None,
             cycle_last_end: Duration::ZERO,
             pending: None,
+            consecutive_blt_failures: 0,
             first_frame_logged: false,
             stage_logged: false,
             blt_error_logged: false,
@@ -1167,9 +1209,8 @@ impl VideoSession {
     }
 
     /// 把一帧 DXVA sample 经 VideoProcessorBlt 输出到 staging 纹理，再拷入 shared texture。
-    /// 成功释放 key1（renderer 可 AcquireSync(1) 复制）；失败释放 key0 并保留 sample 供下轮重试。
-    /// 返回是否真正产出新帧。
-    fn process_sample(&mut self, decoded: &DecodedSample) -> Result<bool> {
+    /// 成功释放 key1（renderer 可 AcquireSync(1) 复制）；失败释放 key0 并区分正常背压与 Blt 异常。
+    fn process_sample(&mut self, decoded: &DecodedSample) -> Result<SampleProcessOutcome> {
         let output_view = self.output_view.clone().context("VideoProcessor 未就绪")?;
         let output_texture = self.gpu.staging_output_texture(self.width, self.height)?;
         let processor = self.processor.clone().context("VideoProcessor 未就绪")?;
@@ -1209,7 +1250,7 @@ impl VideoSession {
         let shared_texture = self.shared_texture.clone().context("共享纹理缺失")?;
         let keyed_mutex: IDXGIKeyedMutex = shared_texture.cast()?;
         if unsafe { keyed_mutex.AcquireSync(0, 0) }.is_err() {
-            return Ok(false);
+            return Ok(SampleProcessOutcome::Backpressure);
         }
         if !self.stage_logged {
             self.stage_logged = true;
@@ -1313,7 +1354,7 @@ impl VideoSession {
                     self.first_frame_logged = true;
                     log::info!("[VideoHw] session={} 首帧 VideoProcessorBlt 完成", self.id);
                 }
-                Ok(true)
+                Ok(SampleProcessOutcome::Produced)
             }
             Err(err) => {
                 if !self.blt_error_logged {
@@ -1325,7 +1366,7 @@ impl VideoSession {
                     );
                     log_d3d11_info_queue(&self.gpu.device, "VideoProcessorBlt");
                 }
-                Ok(false)
+                Ok(SampleProcessOutcome::BltFailed(err))
             }
         }
     }
@@ -1352,6 +1393,7 @@ impl VideoSession {
         self.paused_at = None;
         self.cycle_last_end = Duration::ZERO;
         self.pending = None;
+        self.consecutive_blt_failures = 0;
         let mut shared = self.state.lock().unwrap();
         shared.frame_time = Duration::ZERO;
         shared.frame_duration = Duration::from_millis(40);
@@ -1359,6 +1401,7 @@ impl VideoSession {
         // generation 自增：renderer 可据此丢弃旧周期残留的 frame_time。
         shared.generation = shared.generation.wrapping_add(1);
         shared.ready = false;
+        shared.failed = None;
         Ok(())
     }
 
@@ -1433,7 +1476,8 @@ impl VideoSession {
         };
 
         match self.process_sample(&sample) {
-            Ok(true) => {
+            Ok(SampleProcessOutcome::Produced) => {
+                self.consecutive_blt_failures = 0;
                 // 每圈独立计时：frame_time 就是圈内媒体时间戳，从 0 起。
                 let frame_time = sample.timestamp;
                 self.cycle_last_end = self
@@ -1446,7 +1490,20 @@ impl VideoSession {
                 shared.ready = true;
                 Ok(true)
             }
-            Ok(false) => {
+            Ok(SampleProcessOutcome::Backpressure) => {
+                self.pending = Some(sample);
+                Ok(false)
+            }
+            Ok(SampleProcessOutcome::BltFailed(err)) => {
+                self.consecutive_blt_failures += 1;
+                if self.consecutive_blt_failures >= MAX_CONSECUTIVE_BLT_FAILURES {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "VideoProcessorBlt 连续失败 {} 次，终止 session",
+                            self.consecutive_blt_failures
+                        )
+                    });
+                }
                 self.pending = Some(sample);
                 Ok(false)
             }
@@ -1534,7 +1591,11 @@ fn video_worker_main(
             match session.tick() {
                 Ok(done) => progressed |= done,
                 Err(err) => {
-                    log::warn!("[VideoHw] session={} 帧处理失败: {:#}", id, err);
+                    let message = format!("{:#}", err);
+                    log::warn!("[VideoHw] session={} 帧处理失败: {}", id, message);
+                    if let Ok(mut shared) = session.state.lock() {
+                        shared.failed = Some(message);
+                    }
                     sessions.remove(&id);
                 }
             }

@@ -35,6 +35,9 @@ pub use selection::{default_backend_selection, resolve_backend};
 /// renderer 层因此不再反向依赖 Tauri state，依赖方向保持单向。
 pub type DeviceLostHandler = Arc<dyn Fn() + Send + Sync + 'static>;
 
+/// 运行时非致命渲染错误回调（如视频播放中解码会话中止）：由上层转成前端 renderer-error 事件。
+pub type RuntimeErrorHandler = Arc<dyn Fn(RendererErrorCode, String) + Send + Sync + 'static>;
+
 /// 跨平台渲染器门面：Windows 下是真实的 D3D11 渲染线程，其它平台为空实现。
 ///
 /// 让上层 RenderCoordinator 无需 cfg 分支即可统一调用，macOS 开发/CI 下也能编译通过。
@@ -47,7 +50,10 @@ pub struct DesktopRenderer;
 #[cfg(not(target_os = "windows"))]
 impl DesktopRenderer {
     /// 占位：非 Windows 平台不启动渲染线程，仅返回空实例以保证跨平台编译通过。
-    pub fn start(_on_device_lost: DeviceLostHandler) -> Result<Self> {
+    pub fn start(
+        _on_device_lost: DeviceLostHandler,
+        _on_runtime_error: RuntimeErrorHandler,
+    ) -> Result<Self> {
         Ok(Self)
     }
 

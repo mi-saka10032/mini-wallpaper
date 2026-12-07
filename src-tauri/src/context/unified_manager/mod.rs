@@ -145,7 +145,10 @@ impl UnifiedWallpaperManager {
     pub async fn new(db: DatabaseConnection, app_handle: AppHandle) -> Result<Self> {
         // 失败上报与设备丢失收尾统一在 errors 模块；渲染层只持有回调，
         // 不感知 AppHandle / AppContext（见 errors.rs 模块说明）。
-        let renderer = DesktopRenderer::start(errors::device_lost_handler(&app_handle))?;
+        let renderer = DesktopRenderer::start(
+            errors::device_lost_handler(&app_handle),
+            errors::runtime_error_handler(&app_handle),
+        )?;
         let mut manager = Self {
             db,
             app_handle,

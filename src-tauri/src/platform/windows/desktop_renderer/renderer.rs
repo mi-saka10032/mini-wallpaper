@@ -20,8 +20,41 @@ use super::decode::{
 };
 use super::render::{RenderSurface, SharedDevice, WallpaperMedia};
 use crate::platform::wallpaper_renderer::{
-    DeviceLostHandler, ExtendViewport, FitMode, MonitorRect, WallpaperKind,
+    DeviceLostHandler, ExtendViewport, FitMode, MonitorRect, RendererErrorCode,
+    RuntimeErrorHandler, WallpaperKind,
 };
+
+/// Media Foundation 平台初始化守卫（RAII）：
+/// 无论初始化中途返回、正常退出还是 panic，都保证与 `mf_startup` 成对调用 `mf_shutdown`，
+/// 且因声明在 `ComScope` 之后、主循环资源之前，严格在 `SharedDevice` 释放后、`CoUninitialize` 之前执行。
+struct MfScope {
+    started: bool,
+}
+
+impl MfScope {
+    fn acquire() -> Self {
+        match mf_startup() {
+            Ok(()) => Self { started: true },
+            Err(err) => {
+                log::error!(
+                    "[Renderer] Media Foundation 初始化失败，视频壁纸不可用: {:#}",
+                    err
+                );
+                Self { started: false }
+            }
+        }
+    }
+}
+
+impl Drop for MfScope {
+    fn drop(&mut self) {
+        if self.started {
+            if let Err(err) = mf_shutdown() {
+                log::warn!("[Renderer] Media Foundation 关闭失败: {:#}", err);
+            }
+        }
+    }
+}
 
 /// 确保共享 device 存在：设备丢失时被 take() 后，下一次正常命令在此惰性重建。
 /// 重建会连带新建 video worker（它持有 device clone，旧的那份已随设备失效）。
@@ -121,12 +154,14 @@ impl DesktopRenderer {
     /// 启动名为 wallpaper-renderer 的单一渲染线程；COM / MF / D3D11 都在该线程内初始化。
     /// `on_device_lost` 由上层注入：线程只做本机 GPU 资源清理，前端事件与
     /// WebView 窗口清理交给上层，避免本层反向依赖 Tauri / AppContext。
-    pub fn start(on_device_lost: DeviceLostHandler) -> Result<Self> {
+    pub fn start(
+        on_device_lost: DeviceLostHandler,
+        on_runtime_error: RuntimeErrorHandler,
+    ) -> Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("wallpaper-renderer".to_string())
-            .spawn(move || run(receiver, on_device_lost))?;
-
+            .spawn(move || run(receiver, on_device_lost, on_runtime_error))?;
         Ok(Self {
             sender,
             worker: Some(worker),
@@ -244,21 +279,15 @@ impl Drop for DesktopRenderer {
 /// 单次 tick：排空 command → 泵 WM_QUIT → 裁决视频暂停 / 音频资格 →
 /// 推进组级视频时钟与共享帧 → 逐 surface 绘制并结束 fade → 睡眠一帧。
 /// 暂停时跳过绘制但保留 surface 与内容，恢复后无需重新解码。
-fn run(receiver: Receiver<RendererCommand>, on_device_lost: DeviceLostHandler) {
+fn run(
+    receiver: Receiver<RendererCommand>,
+    on_device_lost: DeviceLostHandler,
+    on_runtime_error: RuntimeErrorHandler,
+) {
     let _com = ComScope::init();
-
     // Media Foundation 的 SourceReader 依赖 MF 平台已启动；失败时图片链路照常工作，
-    // 只有视频会打开失败并把错误回传给协调器。
-    let mf_started = match mf_startup() {
-        Ok(()) => true,
-        Err(err) => {
-            log::error!(
-                "[Renderer] Media Foundation 初始化失败，视频壁纸不可用: {:#}",
-                err
-            );
-            false
-        }
-    };
+    // 只有视频会打开失败并把错误回传给协调器。RAII 保证提前 return 也成对 shutdown。
+    let _mf = MfScope::acquire();
 
     // 所有 surface 共用一个 device；SRV 不能跨 device 绑定，而 extend 组要求同纹理同帧。
     // Option 是为了设备丢失时整体 drop（连带 video worker join），下次命令再惰性重建。
@@ -471,8 +500,7 @@ fn run(receiver: Receiver<RendererCommand>, on_device_lost: DeviceLostHandler) {
         if !paused {
             let now = Instant::now();
             // 组级视频时钟推进：同一 Arc 只 advance 一次，避免每屏各推进一次导致快进。
-            advance_videos(&mut surfaces, now);
-            // 帧级共享纹理同步：同一 VideoPlayback 每帧只 AcquireSync/CopyResource 一次，
+            advance_videos(&mut surfaces, now, &on_runtime_error);
             // 所有 surface 随后只读 renderer 本地副本，避免双屏抢 keyed mutex 闪烁。
             begin_video_frames(&surfaces);
             // fade 结束时按 Arc 指针去重：组内共享同一播放状态时只 reset 一次，
@@ -555,11 +583,6 @@ fn run(receiver: Receiver<RendererCommand>, on_device_lost: DeviceLostHandler) {
     image_decodes.shutdown();
     drop(image_decodes);
     drop(shared);
-    if mf_started {
-        if let Err(err) = mf_shutdown() {
-            log::warn!("[Renderer] Media Foundation 关闭失败: {:#}", err);
-        }
-    }
 }
 
 /// 同一份视频在 current / transition / pending 中已经存在时直接复用，不再开新 worker。
@@ -575,7 +598,7 @@ fn find_reusable_video(
                 continue;
             }
             if let Ok(guard) = playback.lock() {
-                if guard.identity() == identity {
+                if guard.identity() == identity && !guard.is_failed() {
                     return Some(playback.clone());
                 }
             }
@@ -670,7 +693,11 @@ fn sync_audio_state(surfaces: &HashMap<String, RenderSurface>, paused: bool) {
 /// 推进整组视频时钟：按 Arc 指针去重，同一播放状态每帧只 advance 一次。
 /// 暂停状态由 renderer loop 的 `paused` 标志保证不会走到这里。
 /// fade 期间 from / to 都冻结，to 为视频时 fade 结束才由 finish_transition 重置时钟。
-fn advance_videos(surfaces: &mut HashMap<String, RenderSurface>, now: Instant) {
+fn advance_videos(
+    surfaces: &mut HashMap<String, RenderSurface>,
+    now: Instant,
+    on_runtime_error: &RuntimeErrorHandler,
+) {
     // 先收集冻结集合：组内共享同一个 Arc，只要有一屏在 fade 就不能推进，
     // 否则未同步的那一屏会把整个组的 from 视频偷偷往前推。
     let mut frozen: HashSet<*const Mutex<VideoPlayback>> = HashSet::new();
@@ -693,7 +720,9 @@ fn advance_videos(surfaces: &mut HashMap<String, RenderSurface>, now: Instant) {
         }
         if let Ok(mut guard) = playback.lock() {
             if let Err(err) = guard.advance(now) {
-                log::error!("[Renderer] 视频播放推进失败: {:#}", err);
+                let message = format!("{:#}", err);
+                log::error!("[Renderer] 视频播放推进失败: {}", message);
+                on_runtime_error(RendererErrorCode::DecodeFailed, message);
             }
         }
     }

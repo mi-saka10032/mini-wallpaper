@@ -37,7 +37,7 @@ impl TaskSpawner for WatchedFolderTask {
                 tokio::time::sleep(interval).await;
                 let started = std::time::Instant::now();
                 match watched_folder::probe_and_sync_one(&ctx, folder_id).await {
-                    Ok(report) => {
+                    Ok(watched_folder::ProbeOutcome::Synced(report)) => {
                         log::info!(
                             "[Watched] refresh folder={folder_id} added={} updated={} removed={} elapsed={:?}",
                             report.added,
@@ -45,6 +45,12 @@ impl TaskSpawner for WatchedFolderTask {
                             report.removed,
                             started.elapsed()
                         );
+                    }
+                    Ok(watched_folder::ProbeOutcome::Stop) => {
+                        log::info!(
+                            "[Watched] 目录已失效/关闭/移除，停止后台扫描任务 folder={folder_id}"
+                        );
+                        break;
                     }
                     Err(e) => log::warn!("[Watched] 后台扫描失败 folder={folder_id}: {e:#}"),
                 }

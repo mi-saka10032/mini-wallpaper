@@ -16,7 +16,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::context::AppContext;
 use crate::events::{RendererErrorPayload, TypedEmit};
-use crate::platform::wallpaper_renderer::{DeviceLostHandler, RendererErrorCode};
+use crate::platform::wallpaper_renderer::{
+    DeviceLostHandler, RendererErrorCode, RuntimeErrorHandler,
+};
 
 /// 通用失败出口：向前端 emit 一次 renderer-error。
 ///
@@ -29,6 +31,24 @@ pub(super) fn emit_renderer_error(app_handle: &AppHandle, payload: RendererError
             e
         );
     }
+}
+
+/// 构造运行时错误回调，交给 `DesktopRenderer::start`。
+///
+/// 视频解码会话在播放中途失败等无法绑定到某次命令 ack 的错误，经此回调统一发给前端。
+pub(super) fn runtime_error_handler(app_handle: &AppHandle) -> RuntimeErrorHandler {
+    let emit_handle = app_handle.clone();
+    Arc::new(move |code, message| {
+        emit_renderer_error(
+            &emit_handle,
+            RendererErrorPayload {
+                monitor_id: None,
+                wallpaper_id: None,
+                code: code.as_str().to_string(),
+                message,
+            },
+        );
+    })
 }
 
 /// 构造设备丢失回调，交给 `DesktopRenderer::start`。

@@ -52,7 +52,8 @@ const DRIFT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const DRIFT_THRESHOLD: Duration = Duration::from_millis(100);
 const MAX_RING_BYTES: usize = 1 << 20;
 const AUDIO_BUFFER_DURATION_HNS: i64 = 2_000_000;
-
+const WASAPI_REOPEN_BACKOFF: Duration = Duration::from_secs(2);
+const MAX_CONSECUTIVE_PUMP_FAILURES: u32 = 30;
 /// renderer → 音频线程的命令。COM / SourceReader / WASAPI 都活在音频线程内，
 /// 命令在其主循环里串行消费，渲染侧不直接触碰这些对象。
 enum AudioCommand {
@@ -212,8 +213,21 @@ impl Drop for AudioComScope {
     }
 }
 
+/// 打开默认 WASAPI 渲染端点并重新协商 SourceReader PCM 输出格式。
+/// 热插拔耳机/切换默认音频设备时新端点采样率与位深可能变化，必须在每次重建后重新协商。
+fn open_wasapi_and_negotiate(reader: &IMFSourceReader, volume: u32) -> Result<WasapiOutput> {
+    let wasapi = WasapiOutput::open(volume).context("WASAPI 输出初始化失败")?;
+    configure_audio_format(reader, &wasapi.format, wasapi.ieee_float)
+        .context("音频 PCM 格式协商失败")?;
+    Ok(wasapi)
+}
+
 /// 音频线程主循环：独占 COM / SourceReader / WASAPI，串行处理控制命令与 PCM 搬运。
 /// paused 的初值约束见下方 ring 初始化处的注释。
+///
+/// 容错策略：
+/// - 无音轨 / 文件打不开（open_audio_reader 失败）属于不可恢复，直接静音退出线程；
+/// - WASAPI 瞬时错误或设备拔出不杀线程，置空 `wasapi` 并带退避懒重建，恢复后自动续播。
 fn audio_loop(
     path: PathBuf,
     rx: Receiver<AudioCommand>,
@@ -225,12 +239,25 @@ fn audio_loop(
     let reader = open_audio_reader(&path)
         .with_context(|| format!("打开音频 SourceReader 失败 file={}", path.display()))?;
     log::info!("[Audio] 音频 SourceReader 已打开 file={}", path.display());
-    let wasapi =
-        WasapiOutput::open(volume.load(Ordering::Relaxed)).context("WASAPI 输出初始化失败")?;
-    log::info!("[Audio] WASAPI 输出已初始化");
-    configure_audio_format(&reader, &wasapi.format, wasapi.ieee_float)
-        .context("音频 PCM 格式协商失败")?;
-    log::info!("[Audio] 音频 PCM 格式协商完成");
+
+    let mut wasapi = match open_wasapi_and_negotiate(&reader, volume.load(Ordering::Relaxed)) {
+        Ok(output) => {
+            log::info!("[Audio] WASAPI 输出与 PCM 格式已就绪");
+            Some(output)
+        }
+        Err(err) => {
+            log::warn!("[Audio] WASAPI 初始化失败，稍后自动重试: {:#}", err);
+            None
+        }
+    };
+    let mut next_reopen_at: Option<Instant> = if wasapi.is_none() {
+        Some(Instant::now() + WASAPI_REOPEN_BACKOFF)
+    } else {
+        None
+    };
+    let mut reopen_error_logged = wasapi.is_none();
+    let mut consecutive_pump_failures: u32 = 0;
+
     // 控制面 AudioPlayback.paused 初始为 true；audio 线程必须也以 paused 启动，
     // 否则新视频在 open() 后就已经出声，而后续 set_audio_paused(true) 因状态相同不会发 Pause。
     // ring 暂存解码 PCM，由 pump_audio_sample 写入、fill_render_buffer 消费。
@@ -246,9 +273,19 @@ fn audio_loop(
                     if !paused {
                         // 冻结当前位置；停 WASAPI 并丢弃 ring，避免恢复后旧数据爆音。
                         pause_position = Duration::from_nanos(position.load(Ordering::Relaxed));
-                        unsafe {
-                            wasapi.client.Stop()?;
-                            wasapi.client.Reset()?;
+                        if let Some(output) = wasapi.as_ref() {
+                            let stop_res = unsafe {
+                                output.client.Stop().and_then(|()| output.client.Reset())
+                            };
+                            if let Err(err) = stop_res {
+                                log::warn!(
+                                    "[Audio] WASAPI 暂停失败，将在恢复时重建输出: {:?}",
+                                    err
+                                );
+                                wasapi = None;
+                                next_reopen_at = None;
+                                reopen_error_logged = false;
+                            }
                         }
                         ring.clear();
                         paused = true;
@@ -256,21 +293,65 @@ fn audio_loop(
                 }
                 AudioCommand::Play => {
                     if paused {
-                        // 恢复：先 seek 回暂停点并清空 ring，再重启 WASAPI。
-                        seek_audio(&reader, pause_position, position, &mut ring)?;
-                        unsafe { wasapi.client.Start()? };
+                        if let Err(err) = seek_audio(&reader, pause_position, position, &mut ring) {
+                            log::warn!("[Audio] 恢复播放 seek 失败: {:#}", err);
+                        }
+                        if wasapi.is_none() {
+                            match open_wasapi_and_negotiate(&reader, volume.load(Ordering::Relaxed))
+                            {
+                                Ok(output) => {
+                                    wasapi = Some(output);
+                                    next_reopen_at = None;
+                                    reopen_error_logged = false;
+                                }
+                                Err(err) => {
+                                    if !reopen_error_logged {
+                                        log::warn!(
+                                            "[Audio] 恢复播放时 WASAPI 不可用，继续后台重试: {:#}",
+                                            err
+                                        );
+                                        reopen_error_logged = true;
+                                    }
+                                    next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                                }
+                            }
+                        }
+                        if let Some(output) = wasapi.as_ref() {
+                            if let Err(err) = unsafe { output.client.Start() } {
+                                log::warn!(
+                                    "[Audio] WASAPI Start 失败，等待重建输出: {:?}",
+                                    err
+                                );
+                                wasapi = None;
+                                next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                                reopen_error_logged = false;
+                            }
+                        }
                         paused = false;
                     }
                 }
                 AudioCommand::Seek(target) => {
-                    seek_audio(&reader, target, position, &mut ring)?;
+                    if let Err(err) = seek_audio(&reader, target, position, &mut ring) {
+                        log::warn!("[Audio] Seek 失败（保持音频线程存活）: {:#}", err);
+                    }
                     if paused {
                         pause_position = target;
                     }
                 }
-                AudioCommand::SetVolume(value) => wasapi.set_volume(value)?,
+                AudioCommand::SetVolume(value) => {
+                    if let Some(output) = wasapi.as_ref() {
+                        if let Err(err) = output.set_volume(value) {
+                            log::warn!("[Audio] 设置音量失败，等待重建 WASAPI 输出: {:#}", err);
+                            wasapi = None;
+                            next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                            reopen_error_logged = false;
+                        }
+                    }
+                }
                 AudioCommand::Shutdown => {
-                    unsafe { wasapi.client.Stop()? };
+                    if let Some(output) = wasapi.as_ref() {
+                        let _ = unsafe { output.client.Stop() };
+                    }
                     return Ok(());
                 }
             }
@@ -282,12 +363,76 @@ fn audio_loop(
             continue;
         }
 
+        // 设备拔出/失效期间按退避周期尝试重建默认端点，恢复后自动从当前进度续播。
+        if wasapi.is_none() {
+            let due = next_reopen_at.map_or(true, |at| Instant::now() >= at);
+            if due {
+                match open_wasapi_and_negotiate(&reader, volume.load(Ordering::Relaxed)) {
+                    Ok(output) => {
+                        ring.clear();
+                        let resume_pos = Duration::from_nanos(position.load(Ordering::Relaxed));
+                        let _ = seek_audio(&reader, resume_pos, position, &mut ring);
+                        match unsafe { output.client.Start() } {
+                            Ok(()) => {
+                                log::info!("[Audio] WASAPI 输出已自动恢复");
+                                wasapi = Some(output);
+                                next_reopen_at = None;
+                                reopen_error_logged = false;
+                            }
+                            Err(err) => {
+                                if !reopen_error_logged {
+                                    log::warn!("[Audio] WASAPI 重建后启动失败: {:?}", err);
+                                    reopen_error_logged = true;
+                                }
+                                next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if !reopen_error_logged {
+                            log::warn!("[Audio] WASAPI 重建失败，将持续重试: {:#}", err);
+                            reopen_error_logged = true;
+                        }
+                        next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+
         // 先把 ring 里的数据喂给 WASAPI，再拉一帧 PCM 补充；
         // ring 满则说明解码快于播放，退避等待，避免无界增长。
-        fill_render_buffer(&wasapi, &mut ring)?;
+        if let Some(output) = wasapi.as_ref() {
+            if let Err(err) = fill_render_buffer(output, &mut ring) {
+                log::warn!("[Audio] WASAPI 渲染失败，等待设备恢复: {:#}", err);
+                wasapi = None;
+                ring.clear();
+                next_reopen_at = Some(Instant::now() + WASAPI_REOPEN_BACKOFF);
+                reopen_error_logged = false;
+                continue;
+            }
+        }
         if ring.len() < MAX_RING_BYTES {
-            let sample_duration = pump_audio_sample(&reader, &mut ring, position)?;
-            thread::sleep(sample_duration.min(Duration::from_millis(10)) / 2);
+            match pump_audio_sample(&reader, &mut ring, position) {
+                Ok(sample_duration) => {
+                    consecutive_pump_failures = 0;
+                    thread::sleep(sample_duration.min(Duration::from_millis(10)) / 2);
+                }
+                Err(err) => {
+                    consecutive_pump_failures += 1;
+                    log::warn!(
+                        "[Audio] 拉取音频 sample 失败 ({}/{}): {:#}",
+                        consecutive_pump_failures,
+                        MAX_CONSECUTIVE_PUMP_FAILURES,
+                        err
+                    );
+                    if consecutive_pump_failures >= MAX_CONSECUTIVE_PUMP_FAILURES {
+                        return Err(err).context("音频解码连续失败达到上限");
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
         } else {
             thread::sleep(Duration::from_millis(5));
         }

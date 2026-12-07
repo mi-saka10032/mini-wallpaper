@@ -4,7 +4,6 @@
 //! 同一份 SRV。所有 surface 在同一渲染线程绘制，即时上下文的非线程安全约束自动满足。
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::HMODULE;
@@ -16,7 +15,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
 
 use super::pipeline::{create_pipeline, QuadPipeline};
-use crate::platform::windows::desktop_renderer::decode::{VideoPlayback, VideoWorkerHost};
+use crate::platform::windows::desktop_renderer::decode::{
+    PendingVideoSession, VideoOpenPoll, VideoWorkerHost,
+};
 
 pub struct SharedDevice {
     pub(crate) device: ID3D11Device,
@@ -62,16 +63,13 @@ impl SharedDevice {
         })
     }
 
-    /// 打开一个流式视频播放状态；复用共享 device / context，不做解码缓存
-    /// （视频不缓存全部帧，缓存的是唯一一个正在推进的播放状态）。
-    pub fn open_video(&self, path: &Path, volume: u32) -> Result<Arc<Mutex<VideoPlayback>>> {
-        let playback = VideoPlayback::open(
-            &self.device,
-            &self.context,
-            &self.video_worker,
-            path,
-            volume,
-        )?;
-        Ok(Arc::new(Mutex::new(playback)))
+    /// 发起一次非阻塞的视频打开请求；随后由 renderer 主循环逐帧调用 `poll_pending_video` 推进。
+    pub fn begin_open_video(&self, path: &Path, volume: u32) -> Result<PendingVideoSession> {
+        PendingVideoSession::start(&self.video_worker, path, volume)
+    }
+
+    /// 推进一次非阻塞视频打开轮询；首帧就绪后立即在渲染线程完成共享纹理与音频初始化。
+    pub fn poll_pending_video(&self, pending: &mut PendingVideoSession) -> VideoOpenPoll {
+        pending.poll(&self.device, &self.context)
     }
 }

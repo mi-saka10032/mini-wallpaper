@@ -16,7 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::decode::{
-    mf_shutdown, mf_startup, VideoIdentity, VideoPlayback, PAUSE_FADE, PAUSE_FULLSCREEN,
+    mf_shutdown, mf_startup, PendingVideoSession, VideoIdentity, VideoOpenPoll, VideoPlayback,
+    PAUSE_FADE, PAUSE_FULLSCREEN,
 };
 use super::render::{RenderSurface, SharedDevice, WallpaperMedia};
 use crate::platform::wallpaper_renderer::{
@@ -189,7 +190,8 @@ impl DesktopRenderer {
     }
 
     /// independent 时组内只有一个 id；mirror / extend 时一次覆盖整组。
-    /// 等待解码 / 纹理上传完成；失败（含视频打开失败）回传给协调器发 renderer-error。
+    /// 限时等待解码 / 纹理上传回执：正常素材很快完成并保持无黑屏切换，
+    /// 慢盘或损坏视频超时后立即释放调用方锁，后台继续异步加载并在完成后自动挂载或上报错误。
     pub async fn set_wallpaper(
         &self,
         monitor_ids: Vec<String>,
@@ -200,6 +202,7 @@ impl DesktopRenderer {
         target_height: u32,
         crossfade: bool,
     ) -> Result<()> {
+        const SET_WALLPAPER_ACK_TIMEOUT: Duration = Duration::from_secs(3);
         let (ack, rx) = oneshot::channel();
         self.sender.send(RendererCommand::SetWallpaper {
             monitor_ids,
@@ -211,9 +214,17 @@ impl DesktopRenderer {
             crossfade,
             ack: Some(ack),
         })?;
-        rx.await
-            .map_err(|_| anyhow!("渲染线程在壁纸解码完成前退出"))?
-            .map_err(anyhow::Error::msg)
+        match tokio::time::timeout(SET_WALLPAPER_ACK_TIMEOUT, rx).await {
+            Ok(Ok(result)) => result.map_err(anyhow::Error::msg),
+            Ok(Err(_)) => Err(anyhow!("渲染线程在壁纸解码完成前退出")),
+            Err(_) => {
+                log::warn!(
+                    "[Renderer] 壁纸异步加载超过 {:?}，释放调用方等待，完成后将自动挂载",
+                    SET_WALLPAPER_ACK_TIMEOUT
+                );
+                Ok(())
+            }
+        }
     }
 
     /// 组级几何更新；viewports 中的 None 表示该屏退出拼接、退回独立 fit。
@@ -303,12 +314,13 @@ fn run(
     // 图片解码的调度 / 去重 / 过期 / 回收统一由 ImageDecodeQueue 管理；
     // renderer 只负责请求解码、把 Ready 挂屏、以及在状态变化时让它作废旧结果。
     let mut image_decodes = ImageDecodeQueue::new();
+    // 异步打开中的视频请求：按 monitor_ids 隔离，支持独立多屏并发打开且新切同屏自动取消旧请求。
+    let mut pending_videos: Vec<PendingVideoRequest> = Vec::new();
     let mut running = true;
     // 全屏暂停标志：只冻结时钟 / 音频，不销毁内容；与 fade 暂停按 reason 各自独立。
     let mut paused = false;
     // global_volume 默认 0；启动时由 RenderCoordinator 再同步一次 DB 中的值。
     let mut volume = 0u32;
-
     while running {
         while let Ok(command) = receiver.try_recv() {
             match command {
@@ -340,8 +352,9 @@ fn run(
                     }
                 }
                 RendererCommand::DestroyMonitor { monitor_id } => {
-                    // 该屏已销毁，任何在途解码结果挂上去都没有意义。
+                    // 该屏已销毁，任何在途解码/视频打开挂上去都没有意义。
                     image_decodes.invalidate();
+                    cancel_pending_videos_for(&mut pending_videos, &[monitor_id.clone()]);
                     if let Some(mut surface) = surfaces.remove(&monitor_id) {
                         surface.destroy();
                     }
@@ -357,42 +370,48 @@ fn run(
                     ack,
                 } => {
                     if kind == WallpaperKind::Video {
-                        // 切到视频时让所有在途图片解码过期，避免迟到的帧盖回视频。
+                        // 切到视频时让所有在途图片解码与同屏旧视频打开请求过期。
                         image_decodes.invalidate();
-                        // 视频仍走同步流式打开：首帧等待是有意设计，保证 attach 时已可绘制。
+                        cancel_pending_videos_for(&mut pending_videos, &monitor_ids);
                         let identity = VideoIdentity::from_path(&path);
-                        let result =
-                            if let Some(existing) = find_reusable_video(&surfaces, &identity) {
-                                log::info!(
-                                    "[Renderer] 复用已有视频播放状态 {:?}",
-                                    path.file_name().unwrap_or_default()
-                                );
-                                Ok(WallpaperMedia::Video(existing))
-                            } else {
-                                ensure_shared(&mut shared)
-                                    .and_then(|s| s.open_video(&path, volume))
-                                    .map(WallpaperMedia::Video)
-                                    .with_context(|| format!("视频解码失败 {:?}", path))
-                            };
-                        match result {
-                            Ok(media) => attach_media(
+                        if let Some(existing) = find_reusable_video(&surfaces, &identity) {
+                            log::info!(
+                                "[Renderer] 复用已有视频播放状态 {:?}",
+                                path.file_name().unwrap_or_default()
+                            );
+                            attach_media(
                                 &mut surfaces,
                                 &monitor_ids,
-                                media,
+                                WallpaperMedia::Video(existing),
                                 fit_mode,
                                 crossfade,
                                 Instant::now(),
                                 ack,
-                            ),
+                            );
+                            continue;
+                        }
+                        match ensure_shared(&mut shared)
+                            .and_then(|s| s.begin_open_video(&path, volume))
+                            .with_context(|| format!("视频解码失败 {:?}", path))
+                        {
+                            Ok(pending) => pending_videos.push(PendingVideoRequest {
+                                pending,
+                                monitor_ids,
+                                fit_mode,
+                                crossfade,
+                                ack,
+                            }),
                             Err(err) => {
                                 let message = format!("{:#}", err);
                                 log::error!("[Renderer] {}", message);
-                                send_ack(ack, Err(message));
+                                deliver_error_ack(ack, message, &on_runtime_error);
                             }
                         }
                         continue;
                     }
 
+                    // 切到图片时取消同屏尚未完成的异步视频打开，避免迟到视频反盖图片。
+                    cancel_pending_videos_for(&mut pending_videos, &monitor_ids);
                     // 图片一律走一次性异步解码；去重 / generation / worker 生命周期
                     // 全部由 ImageDecodeQueue 管理，这里只取 device 后发起请求。
                     let device = match ensure_shared(&mut shared) {
@@ -431,8 +450,9 @@ fn run(
                     }
                 }
                 RendererCommand::ClearWallpaper { monitor_id } => {
-                    // 清屏后迟到的解码结果不应把壁纸盖回来。
+                    // 清屏后迟到的解码/视频打开结果不应把壁纸盖回来。
                     image_decodes.invalidate();
+                    cancel_pending_videos_for(&mut pending_videos, &[monitor_id.clone()]);
                     if let Some(surface) = surfaces.get_mut(&monitor_id) {
                         surface.clear_wallpaper();
                     }
@@ -485,6 +505,36 @@ fn run(
                 ready.primary_ack,
             );
             send_acks(ready.other_acks, Ok(()));
+        }
+
+        // 轮询非阻塞打开中的视频会话：就绪即挂屏，失败优先回 ack（超时已丢弃则走运行时错误回调）。
+        if let Some(shared_dev) = shared.as_ref() {
+            let mut i = 0;
+            while i < pending_videos.len() {
+                match shared_dev.poll_pending_video(&mut pending_videos[i].pending) {
+                    VideoOpenPoll::Pending => {
+                        i += 1;
+                    }
+                    VideoOpenPoll::Ready(playback) => {
+                        let req = pending_videos.remove(i);
+                        attach_media(
+                            &mut surfaces,
+                            &req.monitor_ids,
+                            WallpaperMedia::Video(Arc::new(Mutex::new(playback))),
+                            req.fit_mode,
+                            req.crossfade,
+                            Instant::now(),
+                            req.ack,
+                        );
+                    }
+                    VideoOpenPoll::Failed(err) => {
+                        let req = pending_videos.remove(i);
+                        let message = format!("视频解码失败: {:#}", err);
+                        log::error!("[Renderer] {}", message);
+                        deliver_error_ack(req.ack, message, &on_runtime_error);
+                    }
+                }
+            }
         }
 
         if !pump_messages() {
@@ -547,6 +597,9 @@ fn run(
                 for (_, mut surface) in surfaces.drain() {
                     surface.destroy();
                 }
+                for req in pending_videos.drain(..) {
+                    send_ack(req.ack, Err("显卡设备丢失，视频加载中止".to_string()));
+                }
                 // drop SharedDevice 会连带 drop VideoWorkerHost：其内部 Drop 发
                 // Shutdown 并 join worker，避免失效 device 上的线程残留。
                 shared = None;
@@ -554,7 +607,6 @@ fn run(
                 // 结果回来后 attach 时 surface 已不存在，会被 attach_media 判为无目标；
                 // 这里主动作废旧解码结果，避免在新 device 上挂旧纹理。
                 image_decodes.invalidate();
-                // 本机 GPU 资源已清理完毕；前端告警与 WebView 窗口（M19）清理
                 // 由上层回调完成——本层不持有 AppHandle，也不反查 AppContext。
                 on_device_lost();
             }
@@ -564,10 +616,11 @@ fn run(
         // 视频 / fade / 动图仍按 16ms 推进，保证帧时钟与淡入淡出平滑。
         // 命令响应最差等于 STALE_TICK_MS，静态场景换图的 decode 成本远大于此。
         const STALE_TICK_MS: u64 = 100;
-        let has_motion = !paused
-            && surfaces
-                .values()
-                .any(RenderSurface::needs_continuous_frames);
+        let has_motion = !pending_videos.is_empty()
+            || (!paused
+                && surfaces
+                    .values()
+                    .any(RenderSurface::needs_continuous_frames));
         thread::sleep(Duration::from_millis(if has_motion {
             16
         } else {
@@ -578,11 +631,55 @@ fn run(
     for (_, mut surface) in surfaces {
         surface.destroy();
     }
+    for req in pending_videos.drain(..) {
+        send_ack(req.ack, Err("渲染线程退出，视频加载未完成".to_string()));
+    }
     // 先回收在途图片解码（join + 回 Err），释放其持有的 device clone，
     // 再释放 D3D11 与 MF 平台，保证顺序正确。
     image_decodes.shutdown();
     drop(image_decodes);
     drop(shared);
+}
+
+/// 渲染线程追踪中的单次异步视频打开请求。
+struct PendingVideoRequest {
+    pending: PendingVideoSession,
+    monitor_ids: Vec<String>,
+    fit_mode: FitMode,
+    crossfade: bool,
+    ack: Option<Ack>,
+}
+
+/// 移除与 `targets` 重叠的异步视频打开目标；目标全部被覆盖时立即丢弃（RAII 发 CloseSession）。
+fn cancel_pending_videos_for(pending_videos: &mut Vec<PendingVideoRequest>, targets: &[String]) {
+    let mut i = 0;
+    while i < pending_videos.len() {
+        pending_videos[i]
+            .monitor_ids
+            .retain(|mid| !targets.iter().any(|t| t == mid));
+        if pending_videos[i].monitor_ids.is_empty() {
+            let removed = pending_videos.remove(i);
+            send_ack(removed.ack, Ok(()));
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// 优先经命令 ack 回传错误；若调用方因超时已 drop receiver，则走运行时错误回调通知前端。
+fn deliver_error_ack(
+    ack: Option<Ack>,
+    message: String,
+    on_runtime_error: &RuntimeErrorHandler,
+) {
+    match ack {
+        Some(tx) => {
+            if tx.send(Err(message.clone())).is_err() {
+                on_runtime_error(RendererErrorCode::DecodeFailed, message);
+            }
+        }
+        None => on_runtime_error(RendererErrorCode::DecodeFailed, message),
+    }
 }
 
 /// 同一份视频在 current / transition / pending 中已经存在时直接复用，不再开新 worker。

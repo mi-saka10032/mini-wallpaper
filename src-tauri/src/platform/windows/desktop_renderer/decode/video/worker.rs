@@ -255,11 +255,11 @@ impl VideoWorkerHost {
             .context("全局 DXVA worker 命令通道关闭")
     }
 
-    fn open_session(
+    fn begin_open_session(
         &self,
         path: &Path,
         state: Arc<Mutex<SharedState>>,
-    ) -> Result<(u64, SharedFrameInfo)> {
+    ) -> Result<(u64, Receiver<Result<SharedFrameInfo>>)> {
         let id = self.next_session_id();
         let (ack_tx, ack_rx) = mpsc::channel();
         self.send(WorkerCommand::OpenSession {
@@ -268,16 +268,179 @@ impl VideoWorkerHost {
             state,
             ack: ack_tx,
         })?;
-        let info = match ack_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(result) => result?,
-            Err(err) => {
-                // OpenSession 已入队；超时后 worker 仍可能继续创建并插入该 session，
-                // 补发 CloseSession（FIFO 必排在 OpenSession 之后）防止永久泄漏。
-                let _ = self.send(WorkerCommand::CloseSession { id });
-                return Err(err).context("等待 DXVA session 打开超时");
+        Ok((id, ack_rx))
+    }
+}
+
+const VIDEO_OPEN_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
+const VIDEO_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 异步视频打开的单步轮询结果。
+pub enum VideoOpenPoll {
+    Pending,
+    Ready(VideoPlayback),
+    Failed(anyhow::Error),
+}
+
+enum PendingOpenPhase {
+    AwaitingSession {
+        ack_rx: Receiver<Result<SharedFrameInfo>>,
+        deadline: Instant,
+    },
+    AwaitingFirstFrame {
+        info: SharedFrameInfo,
+        deadline: Instant,
+    },
+}
+
+/// 非阻塞的视频打开状态机：renderer 每帧轮询一次，不再阻塞渲染线程长达 20s。
+///
+/// Drop 守卫保证：只要尚未成功交接给 `VideoPlayback`（超时、首帧失败、被新切换覆盖、
+/// 清屏、设备丢失或线程退出），析构时必补发 `CloseSession { id }`，杜绝 worker 会话泄漏。
+pub struct PendingVideoSession {
+    worker: VideoWorkerHost,
+    session_id: u64,
+    path: PathBuf,
+    label: String,
+    identity: VideoIdentity,
+    volume: u32,
+    state: Arc<Mutex<SharedState>>,
+    phase: PendingOpenPhase,
+    finished: bool,
+}
+
+impl PendingVideoSession {
+    /// 立即向 video worker 入队 OpenSession 并返回，不阻塞调用线程。
+    pub fn start(worker: &VideoWorkerHost, path: &Path, volume: u32) -> Result<Self> {
+        let label = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("<unknown>")
+            .to_string();
+        let identity = VideoIdentity::from_path(path);
+        let state = Arc::new(Mutex::new(SharedState::default()));
+        let (session_id, ack_rx) = worker.begin_open_session(path, state.clone())?;
+        Ok(Self {
+            worker: worker.clone(),
+            session_id,
+            path: path.to_path_buf(),
+            label,
+            identity,
+            volume,
+            state,
+            phase: PendingOpenPhase::AwaitingSession {
+                ack_rx,
+                deadline: Instant::now() + VIDEO_OPEN_SESSION_TIMEOUT,
+            },
+            finished: false,
+        })
+    }
+
+    /// 推进一次非阻塞轮询：session 就绪且首帧已 Blt 时完成本地纹理与音频构建。
+    pub fn poll(
+        &mut self,
+        renderer_device: &ID3D11Device,
+        renderer_context: &ID3D11DeviceContext,
+    ) -> VideoOpenPoll {
+        if self.finished {
+            return VideoOpenPoll::Failed(anyhow::anyhow!("视频打开状态机已结束"));
+        }
+
+        if let PendingOpenPhase::AwaitingSession { ack_rx, deadline } = &self.phase {
+            match ack_rx.try_recv() {
+                Ok(Ok(info)) => {
+                    self.phase = PendingOpenPhase::AwaitingFirstFrame {
+                        info,
+                        deadline: Instant::now() + VIDEO_FIRST_FRAME_TIMEOUT,
+                    };
+                }
+                Ok(Err(err)) => {
+                    // worker 侧创建失败时并未插入 sessions，无需补发 CloseSession。
+                    self.finished = true;
+                    return VideoOpenPoll::Failed(err);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.finished = true;
+                    return VideoOpenPoll::Failed(anyhow::anyhow!("全局 DXVA worker 已退出"));
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if Instant::now() >= *deadline {
+                        // 保持 finished = false，交由 Drop 补发 CloseSession 防止泄漏。
+                        return VideoOpenPoll::Failed(anyhow::anyhow!(
+                            "等待 DXVA session 打开超时 file={}",
+                            self.label
+                        ));
+                    }
+                    return VideoOpenPoll::Pending;
+                }
             }
+        }
+
+        let PendingOpenPhase::AwaitingFirstFrame { info, deadline } = &self.phase else {
+            return VideoOpenPoll::Pending;
         };
-        Ok((id, info))
+
+        {
+            let shared = self.state.lock().unwrap();
+            if let Some(err) = &shared.failed {
+                return VideoOpenPoll::Failed(anyhow::anyhow!(
+                    "视频首帧解码失败 file={}: {}",
+                    self.label,
+                    err
+                ));
+            }
+            if !shared.ready {
+                if Instant::now() >= *deadline {
+                    return VideoOpenPoll::Failed(anyhow::anyhow!(
+                        "等待视频首帧超时 file={}",
+                        self.label
+                    ));
+                }
+                return VideoOpenPoll::Pending;
+            }
+        }
+
+        let frame = match open_shared_frame(renderer_device, info) {
+            Ok(frame) => frame,
+            Err(err) => return VideoOpenPoll::Failed(err),
+        };
+        let audio = AudioPlayback::open(&self.path, self.volume);
+        log::info!(
+            "[VideoHw] DXVA session 就绪 id={} file={} {}x{}",
+            self.session_id,
+            self.label,
+            info.width,
+            info.height
+        );
+        self.finished = true;
+        VideoOpenPoll::Ready(VideoPlayback {
+            worker: self.worker.clone(),
+            session_id: self.session_id,
+            state: self.state.clone(),
+            context: renderer_context.clone(),
+            frame: Some(frame),
+            frame_ready: false,
+            audio,
+            started_at: Instant::now(),
+            paused_total: Duration::ZERO,
+            paused_at: None,
+            pause_reasons: 0,
+            frame_time: Duration::ZERO,
+            frame_duration: Duration::from_millis(40),
+            label: self.label.clone(),
+            identity: self.identity.clone(),
+            failure_reported: false,
+        })
+    }
+}
+
+impl Drop for PendingVideoSession {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.worker.send(WorkerCommand::CloseSession {
+                id: self.session_id,
+            });
+        }
     }
 }
 
@@ -309,81 +472,6 @@ pub struct VideoPlayback {
 }
 
 impl VideoPlayback {
-    /// 打开一路视频：向 worker 申请 session，等首帧 ready 后建立本地纹理与旁挂音频。
-    /// 任一步失败都会回收已创建的 session；无音轨只降级为静音，不影响视频播放。
-    pub fn open(
-        renderer_device: &ID3D11Device,
-        renderer_context: &ID3D11DeviceContext,
-        worker: &VideoWorkerHost,
-        path: &Path,
-        volume: u32,
-    ) -> Result<Self> {
-        let label = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("<unknown>")
-            .to_string();
-        let identity = VideoIdentity::from_path(path);
-        let state = Arc::new(Mutex::new(SharedState::default()));
-        let (session_id, info) = worker.open_session(path, state.clone())?;
-
-        // 等 worker 首帧真正完成后再让 surface attach。这样 SetWallpaper 返回时视频已经
-        // 可绘制，避免系统壁纸 → 空视频 surface → 首帧之间的黑屏窗口。
-        let wait_deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            {
-                let shared = state.lock().unwrap();
-                if shared.ready {
-                    break;
-                }
-                if let Some(err) = &shared.failed {
-                    let _ = worker.send(WorkerCommand::CloseSession { id: session_id });
-                    return Err(anyhow::anyhow!("视频首帧解码失败 file={}: {}", label, err));
-                }
-            }
-            if Instant::now() >= wait_deadline {
-                let _ = worker.send(WorkerCommand::CloseSession { id: session_id });
-                return Err(anyhow::anyhow!("等待视频首帧超时 file={}", label));
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-
-        let frame = match open_shared_frame(renderer_device, &info) {
-            Ok(frame) => frame,
-            Err(err) => {
-                let _ = worker.send(WorkerCommand::CloseSession { id: session_id });
-                return Err(err);
-            }
-        };
-        let audio = AudioPlayback::open(path, volume);
-
-        log::info!(
-            "[VideoHw] DXVA session 就绪 id={} file={} {}x{}",
-            session_id,
-            label,
-            info.width,
-            info.height
-        );
-        Ok(Self {
-            worker: worker.clone(),
-            session_id,
-            state,
-            context: renderer_context.clone(),
-            frame: Some(frame),
-            frame_ready: false,
-            audio,
-            started_at: Instant::now(),
-            paused_total: Duration::ZERO,
-            paused_at: None,
-            pause_reasons: 0,
-            frame_time: Duration::ZERO,
-            frame_duration: Duration::from_millis(40),
-            label,
-            identity,
-            failure_reported: false,
-        })
-    }
-
     pub fn identity(&self) -> &VideoIdentity {
         &self.identity
     }

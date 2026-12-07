@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::decode::ImageDecodeQueue;
 use super::device::ComScope;
+use super::pending_videos::PendingVideoOpens;
 use super::{send_ack, send_acks, Ack};
 
 use anyhow::{anyhow, Context, Result};
@@ -16,8 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::decode::{
-    mf_shutdown, mf_startup, PendingVideoSession, VideoIdentity, VideoOpenPoll, VideoPlayback,
-    PAUSE_FADE, PAUSE_FULLSCREEN,
+    mf_shutdown, mf_startup, VideoIdentity, VideoPlayback, PAUSE_FADE, PAUSE_FULLSCREEN,
 };
 use super::render::{RenderSurface, SharedDevice, WallpaperMedia};
 use crate::platform::wallpaper_renderer::{
@@ -315,8 +315,9 @@ fn run(
     // 图片解码的调度 / 去重 / 过期 / 回收统一由 ImageDecodeQueue 管理；
     // renderer 只负责请求解码、把 Ready 挂屏、以及在状态变化时让它作废旧结果。
     let mut image_decodes = ImageDecodeQueue::new();
-    // 异步打开中的视频请求：按 monitor_ids 隔离，支持独立多屏并发打开且新切同屏自动取消旧请求。
-    let mut pending_videos: Vec<PendingVideoRequest> = Vec::new();
+    // 异步视频打开的登记 / 取消 / 轮询 / 回执由 PendingVideoOpens 管理；
+    // 这里只发起打开、把就绪结果挂屏，并在设备丢失或退出时清空队列。
+    let mut pending_videos = PendingVideoOpens::new();
     let mut running = true;
     // 全屏暂停标志：只冻结时钟 / 音频，不销毁内容；与 fade 暂停按 reason 各自独立。
     let mut paused = false;
@@ -355,7 +356,7 @@ fn run(
                 RendererCommand::DestroyMonitor { monitor_id } => {
                     // 该屏已销毁，任何在途解码/视频打开挂上去都没有意义。
                     image_decodes.invalidate();
-                    cancel_pending_videos_for(&mut pending_videos, &[monitor_id.clone()]);
+                    pending_videos.cancel(&[monitor_id.clone()]);
                     if let Some(mut surface) = surfaces.remove(&monitor_id) {
                         surface.destroy();
                     }
@@ -373,7 +374,7 @@ fn run(
                     if kind == WallpaperKind::Video {
                         // 切到视频时让所有在途图片解码与同屏旧视频打开请求过期。
                         image_decodes.invalidate();
-                        cancel_pending_videos_for(&mut pending_videos, &monitor_ids);
+                        pending_videos.cancel(&monitor_ids);
                         let identity = VideoIdentity::from_path(&path);
                         if let Some(existing) = find_reusable_video(&surfaces, &identity) {
                             log::info!(
@@ -396,13 +397,9 @@ fn run(
                             .and_then(|s| s.begin_open_video(&path, volume))
                             .with_context(|| format!("视频解码失败 {:?}", path))
                         {
-                            Ok(pending) => pending_videos.push(PendingVideoRequest {
-                                pending,
-                                monitor_ids,
-                                fit_mode,
-                                crossfade,
-                                ack,
-                            }),
+                            Ok(pending) => {
+                                pending_videos.begin(pending, monitor_ids, fit_mode, crossfade, ack)
+                            }
                             Err(err) => {
                                 let message = format!("{:#}", err);
                                 log::error!("[Renderer] {}", message);
@@ -413,7 +410,7 @@ fn run(
                     }
 
                     // 切到图片时取消同屏尚未完成的异步视频打开，避免迟到视频反盖图片。
-                    cancel_pending_videos_for(&mut pending_videos, &monitor_ids);
+                    pending_videos.cancel(&monitor_ids);
                     // 图片一律走一次性异步解码；去重 / generation / worker 生命周期
                     // 全部由 ImageDecodeQueue 管理，这里只取 device 后发起请求。
                     let device = match ensure_shared(&mut shared) {
@@ -455,7 +452,7 @@ fn run(
                 RendererCommand::ClearWallpaper { monitor_id } => {
                     // 清屏后迟到的解码/视频打开结果不应把壁纸盖回来。
                     image_decodes.invalidate();
-                    cancel_pending_videos_for(&mut pending_videos, &[monitor_id.clone()]);
+                    pending_videos.cancel(&[monitor_id.clone()]);
                     if let Some(surface) = surfaces.get_mut(&monitor_id) {
                         surface.clear_wallpaper();
                     }
@@ -511,34 +508,19 @@ fn run(
             send_acks(ready.other_acks, Ok(()));
         }
 
-        // 轮询非阻塞打开中的视频会话：就绪即挂屏，失败优先回 ack（超时已丢弃则走运行时错误回调）。
+        // 轮询非阻塞打开中的视频会话。失败回执在队列内部完成，这里只挂就绪结果。
         if let Some(shared_dev) = shared.as_ref() {
-            let mut i = 0;
-            while i < pending_videos.len() {
-                match shared_dev.poll_pending_video(&mut pending_videos[i].pending) {
-                    VideoOpenPoll::Pending => {
-                        i += 1;
-                    }
-                    VideoOpenPoll::Ready(playback) => {
-                        let req = pending_videos.remove(i);
-                        attach_media(
-                            &mut surfaces,
-                            &req.monitor_ids,
-                            WallpaperMedia::Video(Arc::new(Mutex::new(playback))),
-                            req.fit_mode,
-                            req.crossfade,
-                            Instant::now(),
-                            req.ack,
-                            &on_runtime_error,
-                        );
-                    }
-                    VideoOpenPoll::Failed(err) => {
-                        let req = pending_videos.remove(i);
-                        let message = format!("视频解码失败: {:#}", err);
-                        log::error!("[Renderer] {}", message);
-                        deliver_error_ack(req.ack, message, &on_runtime_error);
-                    }
-                }
+            for ready in pending_videos.poll(shared_dev, &on_runtime_error) {
+                attach_media(
+                    &mut surfaces,
+                    &ready.monitor_ids,
+                    WallpaperMedia::Video(Arc::new(Mutex::new(ready.playback))),
+                    ready.fit_mode,
+                    ready.crossfade,
+                    ready.now,
+                    ready.ack,
+                    &on_runtime_error,
+                );
             }
         }
 
@@ -602,9 +584,7 @@ fn run(
                 for (_, mut surface) in surfaces.drain() {
                     surface.destroy();
                 }
-                for req in pending_videos.drain(..) {
-                    send_ack(req.ack, Err("显卡设备丢失，视频加载中止".to_string()));
-                }
+                pending_videos.drain("显卡设备丢失，视频加载中止");
                 // drop SharedDevice 会连带 drop VideoWorkerHost：其内部 Drop 发
                 // Shutdown 并 join worker，避免失效 device 上的线程残留。
                 shared = None;
@@ -636,39 +616,12 @@ fn run(
     for (_, mut surface) in surfaces {
         surface.destroy();
     }
-    for req in pending_videos.drain(..) {
-        send_ack(req.ack, Err("渲染线程退出，视频加载未完成".to_string()));
-    }
+    pending_videos.drain("渲染线程退出，视频加载未完成");
     // 先回收在途图片解码（join + 回 Err），释放其持有的 device clone，
     // 再释放 D3D11 与 MF 平台，保证顺序正确。
     image_decodes.shutdown();
     drop(image_decodes);
     drop(shared);
-}
-
-/// 渲染线程追踪中的单次异步视频打开请求。
-struct PendingVideoRequest {
-    pending: PendingVideoSession,
-    monitor_ids: Vec<String>,
-    fit_mode: FitMode,
-    crossfade: bool,
-    ack: Option<Ack>,
-}
-
-/// 移除与 `targets` 重叠的异步视频打开目标；目标全部被覆盖时立即丢弃（RAII 发 CloseSession）。
-fn cancel_pending_videos_for(pending_videos: &mut Vec<PendingVideoRequest>, targets: &[String]) {
-    let mut i = 0;
-    while i < pending_videos.len() {
-        pending_videos[i]
-            .monitor_ids
-            .retain(|mid| !targets.iter().any(|t| t == mid));
-        if pending_videos[i].monitor_ids.is_empty() {
-            let removed = pending_videos.remove(i);
-            send_ack(removed.ack, Ok(()));
-        } else {
-            i += 1;
-        }
-    }
 }
 
 /// 优先经命令 ack 回传错误；若调用方因超时已 drop receiver，则走运行时错误回调通知前端。

@@ -7,6 +7,6 @@
 mod worker;
 
 pub(crate) use worker::{
-    shutdown as mf_shutdown, startup as mf_startup, VideoFrameSnapshot, VideoIdentity,
-    VideoPlayback, VideoWorkerHost, PAUSE_FADE, PAUSE_FULLSCREEN,
+    shutdown as mf_shutdown, startup as mf_startup, PendingVideoSession, VideoFrameSnapshot,
+    VideoIdentity, VideoOpenPoll, VideoPlayback, VideoWorkerHost, PAUSE_FADE, PAUSE_FULLSCREEN,
 };

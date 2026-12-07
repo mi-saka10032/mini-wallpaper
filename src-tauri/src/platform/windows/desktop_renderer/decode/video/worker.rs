@@ -186,12 +186,8 @@ enum WorkerCommand {
     CloseSession { id: u64 },
     /// 更新 worker 侧暂停时钟；renderer 先按原因合并，再发这一开/关命令。
     Pause { id: u64, paused: bool, now: Instant },
-    /// 重置解码与时间线（seek 到 0、generation+1）；ack 确认 worker 已完成。
-    Reset {
-        id: u64,
-        now: Instant,
-        ack: Sender<Result<()>>,
-    },
+    /// 异步重置解码与时间线（seek 到 0、generation+1），并同步携带当前暂停态避免二次命令。
+    Reset { id: u64, now: Instant, paused: bool },
     /// worker 退出：清空所有 session 后结束主循环。
     Shutdown,
 }
@@ -508,33 +504,19 @@ impl VideoPlayback {
         Ok(())
     }
 
-    /// crossfade 结束后重置 worker 时间线与音频。注意 worker 的 reset 不清暂停原因，
-    /// 若仍有 pause reason，这里立即补发 Pause，保持画面继续冻结（见下方 paused_at 处理）。
+    /// crossfade 结束后异步重置 worker 时间线与音频，不阻塞渲染线程。
+    /// 携带当前暂停态一次下发，worker 侧原子应用；若 worker 重置失败会写入 `SharedState.failed`
+    /// 由后续 `advance` 上报运行时错误。
     pub fn reset_clock(&mut self, now: Instant) -> Result<()> {
-        let (ack_tx, ack_rx) = mpsc::channel();
+        let paused = self.pause_reasons != 0;
         self.worker.send(WorkerCommand::Reset {
             id: self.session_id,
             now,
-            ack: ack_tx,
+            paused,
         })?;
-        ack_rx
-            .recv_timeout(Duration::from_secs(3))
-            .context("等待 DXVA session 重置超时")??;
         self.started_at = now;
         self.paused_total = Duration::ZERO;
-        // reset 会清空 worker 的暂停时长；若仍有 pause reason，reset 后立刻恢复暂停状态。
-        self.paused_at = if self.pause_reasons == 0 {
-            None
-        } else {
-            Some(now)
-        };
-        if self.pause_reasons != 0 {
-            let _ = self.worker.send(WorkerCommand::Pause {
-                id: self.session_id,
-                paused: true,
-                now,
-            });
-        }
+        self.paused_at = paused.then_some(now);
         if let Some(audio) = self.audio.as_mut() {
             audio.reset();
         }
@@ -1472,13 +1454,13 @@ impl VideoSession {
     }
 
     /// 重置时间线到 0 并让 generation 自增：renderer 借此识别新周期并重置音频。
-    /// 本方法不清 pause_reasons；若仍暂停，由 renderer 的 reset_clock 负责补发 Pause。
-    fn reset(&mut self, now: Instant) -> Result<()> {
+    /// 直接应用调用方传入的 `paused` 态，免去单独等待 ack 后再补发 Pause。
+    fn reset(&mut self, now: Instant, paused: bool) -> Result<()> {
         self.loop_duration = self.presentation_duration;
         self.seek_zero()?;
         self.started = now;
         self.paused_total = Duration::ZERO;
-        self.paused_at = None;
+        self.paused_at = paused.then_some(now);
         self.cycle_last_end = Duration::ZERO;
         self.pending = None;
         self.consecutive_blt_failures = 0;
@@ -1648,13 +1630,17 @@ fn video_worker_main(
                         session.pause(paused, now);
                     }
                 }
-                WorkerCommand::Reset { id, now, ack } => {
-                    let result = if let Some(session) = sessions.get_mut(&id) {
-                        session.reset(now)
-                    } else {
-                        Err(anyhow::anyhow!("DXVA session {} 不存在", id))
-                    };
-                    let _ = ack.send(result);
+                WorkerCommand::Reset { id, now, paused } => {
+                    if let Some(session) = sessions.get_mut(&id) {
+                        if let Err(err) = session.reset(now, paused) {
+                            let message = format!("{:#}", err);
+                            log::warn!("[VideoHw] session={} 重置失败: {}", id, message);
+                            if let Ok(mut shared) = session.state.lock() {
+                                shared.failed = Some(message);
+                            }
+                            sessions.remove(&id);
+                        }
+                    }
                 }
                 WorkerCommand::Shutdown => {
                     sessions.clear();

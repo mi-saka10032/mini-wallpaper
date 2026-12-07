@@ -24,29 +24,17 @@ pub mod watched;
 pub struct AppEffects<'a> {
     pub ctx: &'a AppContext,
     pub registry: &'a mut TaskRegistry,
-    /// AppHandle 的 clone：窗口 / emit / 退出等操作仍以 `self.app` 形式使用，
-    /// 避免逐处改写编排代码。来源是 AppContext，不是新增的全局状态。
-    pub app: tauri::AppHandle,
 }
 
 impl<'a> AppEffects<'a> {
     pub fn new(ctx: &'a AppContext, registry: &'a mut TaskRegistry) -> Self {
-        Self {
-            ctx,
-            registry,
-            app: ctx.app_handle.clone(),
-        }
+        Self { ctx, registry }
     }
 
     /// 编排代码需要一个脱离借用生命周期的 DB 句柄时用它（clone 很轻）。
     pub fn db(&self) -> DatabaseConnection {
         self.ctx.db.clone()
     }
-
-    pub fn app_context(&self) -> &AppContext {
-        self.ctx
-    }
-
     pub fn stop(&mut self, key: &str) {
         self.registry.stop(key);
         // timer 消失就顺手删牌堆条目，避免显示器热插拔 / 解绑后 map 只增不删。

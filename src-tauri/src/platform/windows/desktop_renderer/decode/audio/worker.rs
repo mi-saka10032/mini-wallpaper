@@ -53,7 +53,9 @@ const DRIFT_THRESHOLD: Duration = Duration::from_millis(100);
 const MAX_RING_BYTES: usize = 1 << 20;
 const AUDIO_BUFFER_DURATION_HNS: i64 = 2_000_000;
 const WASAPI_REOPEN_BACKOFF: Duration = Duration::from_secs(2);
-const MAX_CONSECUTIVE_PUMP_FAILURES: u32 = 30;
+const PUMP_FAILURES_BEFORE_REBUILD: u32 = 5;
+const MAX_READER_REBUILDS: u32 = 5;
+const READER_REBUILD_BACKOFF: Duration = Duration::from_secs(2);
 /// renderer → 音频线程的命令。COM / SourceReader / WASAPI 都活在音频线程内，
 /// 命令在其主循环里串行消费，渲染侧不直接触碰这些对象。
 enum AudioCommand {
@@ -236,7 +238,7 @@ fn audio_loop(
 ) -> Result<()> {
     let _com = AudioComScope::init();
 
-    let reader = open_audio_reader(&path)
+    let mut reader = open_audio_reader(&path)
         .with_context(|| format!("打开音频 SourceReader 失败 file={}", path.display()))?;
     log::info!("[Audio] 音频 SourceReader 已打开 file={}", path.display());
 
@@ -257,8 +259,8 @@ fn audio_loop(
     };
     let mut reopen_error_logged = wasapi.is_none();
     let mut consecutive_pump_failures: u32 = 0;
-
-    // 控制面 AudioPlayback.paused 初始为 true；audio 线程必须也以 paused 启动，
+    let mut reader_rebuild_attempts: u32 = 0;
+    let mut next_reader_rebuild_at: Option<Instant> = None;
     // 否则新视频在 open() 后就已经出声，而后续 set_audio_paused(true) 因状态相同不会发 Pause。
     // ring 暂存解码 PCM，由 pump_audio_sample 写入、fill_render_buffer 消费。
     let mut ring: VecDeque<u8> = VecDeque::new();
@@ -400,6 +402,48 @@ fn audio_loop(
             thread::sleep(Duration::from_millis(50));
             continue;
         }
+        // SourceReader 连续 ReadSample 失败时带退避重建 reader 并 seek 回当前位置，
+        // 覆盖慢盘/外置存储短暂抖动；等待期间每 50ms 仍可响应 Shutdown / Pause。
+        if let Some(rebuild_at) = next_reader_rebuild_at {
+            if Instant::now() < rebuild_at {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            next_reader_rebuild_at = None;
+            match open_audio_reader(&path).and_then(|new_reader| {
+                if let Some(output) = wasapi.as_ref() {
+                    configure_audio_format(&new_reader, &output.format, output.ieee_float)?;
+                }
+                Ok(new_reader)
+            }) {
+                Ok(new_reader) => {
+                    reader = new_reader;
+                    ring.clear();
+                    let resume_pos = Duration::from_nanos(position.load(Ordering::Relaxed));
+                    let _ = seek_audio(&reader, resume_pos, position, &mut ring);
+                    consecutive_pump_failures = 0;
+                    log::info!(
+                        "[Audio] SourceReader 重建成功 (第 {}/{} 次)",
+                        reader_rebuild_attempts,
+                        MAX_READER_REBUILDS
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "[Audio] SourceReader 重建失败 ({}/{}): {:#}",
+                        reader_rebuild_attempts,
+                        MAX_READER_REBUILDS,
+                        err
+                    );
+                    if reader_rebuild_attempts >= MAX_READER_REBUILDS {
+                        return Err(err).context("音频 SourceReader 多次重建失败");
+                    }
+                    reader_rebuild_attempts += 1;
+                    next_reader_rebuild_at = Some(Instant::now() + READER_REBUILD_BACKOFF);
+                    continue;
+                }
+            }
+        }
 
         // 先把 ring 里的数据喂给 WASAPI，再拉一帧 PCM 补充；
         // ring 满则说明解码快于播放，退避等待，避免无界增长。
@@ -417,6 +461,7 @@ fn audio_loop(
             match pump_audio_sample(&reader, &mut ring, position) {
                 Ok(sample_duration) => {
                     consecutive_pump_failures = 0;
+                    reader_rebuild_attempts = 0;
                     thread::sleep(sample_duration.min(Duration::from_millis(10)) / 2);
                 }
                 Err(err) => {
@@ -424,13 +469,25 @@ fn audio_loop(
                     log::warn!(
                         "[Audio] 拉取音频 sample 失败 ({}/{}): {:#}",
                         consecutive_pump_failures,
-                        MAX_CONSECUTIVE_PUMP_FAILURES,
+                        PUMP_FAILURES_BEFORE_REBUILD,
                         err
                     );
-                    if consecutive_pump_failures >= MAX_CONSECUTIVE_PUMP_FAILURES {
-                        return Err(err).context("音频解码连续失败达到上限");
+                    if consecutive_pump_failures >= PUMP_FAILURES_BEFORE_REBUILD {
+                        reader_rebuild_attempts += 1;
+                        if reader_rebuild_attempts > MAX_READER_REBUILDS {
+                            return Err(err).context("音频 SourceReader 多次重建后仍无法解码");
+                        }
+                        log::warn!(
+                            "[Audio] 连续拉帧失败，将在 {:?} 后重建 SourceReader ({}/{})",
+                            READER_REBUILD_BACKOFF,
+                            reader_rebuild_attempts,
+                            MAX_READER_REBUILDS
+                        );
+                        ring.clear();
+                        next_reader_rebuild_at = Some(Instant::now() + READER_REBUILD_BACKOFF);
+                    } else {
+                        thread::sleep(Duration::from_millis(100));
                     }
-                    thread::sleep(Duration::from_millis(20));
                 }
             }
         } else {

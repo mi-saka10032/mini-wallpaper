@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use anyhow::Result;
 use tauri::Manager;
 
-use super::{effects::AppEffects, trash, video_thumbnail, AppServices};
+use super::{
+    effects::{deletion, AppEffects},
+    trash, video_thumbnail, AppServices,
+};
 use crate::context::AppContext;
 use crate::entities::wallpaper;
 use crate::services::watched_folder_service::VideoThumbSource;
@@ -71,12 +74,16 @@ pub async fn delete_wallpapers(
         DeletionMode::Purge => trash::purge_batch(svc.ctx, ids).await?,
     };
 
-    // 3. 联动（定时器 + 窗口 + reconcile）：由 TaskRegistry 内部的 effects 完成，
-    //    阶段 2 会把这段编排也搬进本层，此处先保持行为完全一致。
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.on_wallpapers_deleted(&affected_configs, &deleted_ids)
-        .await;
+    // 3. 联动：先持 scheduler 锁更新 DB 与定时器，再释放 scheduler 后执行 reconcile。
+    let need_reconcile = {
+        let mut guard = svc.scheduler.lock().await;
+        let mut fx = AppEffects::new(svc.ctx, &mut guard);
+        fx.on_wallpapers_deleted(&affected_configs, &deleted_ids)
+            .await
+    };
+    if need_reconcile {
+        deletion::finish_deletion_reconcile(svc.ctx).await;
+    }
 
     Ok(deleted)
 }

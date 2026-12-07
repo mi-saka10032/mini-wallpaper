@@ -2,12 +2,10 @@
 
 use log::warn;
 
-use super::{effects::AppEffects, scene, AppServices};
+use super::{effects::action_dispatch, scene, AppServices};
 use crate::dto::action::Action;
 
 pub async fn dispatch_action(svc: &AppServices<'_>, action: Action) {
-    // 场景应用必须在锁外拦截：apply_scene 内部会取 scheduler 锁走副作用编排，
-    // 若先在这里持有 guard 就会自锁。用 &action 借用，后续仍能把所有权交给 fx。
     match &action {
         Action::ApplyScene { scene_id } => {
             if let Err(e) = scene::apply_scene(svc, *scene_id).await {
@@ -18,7 +16,5 @@ pub async fn dispatch_action(svc: &AppServices<'_>, action: Action) {
         _ => {}
     }
 
-    let mut guard = svc.scheduler.lock().await;
-    let mut fx = AppEffects::new(svc.ctx, &mut guard);
-    fx.dispatch_action(action).await;
+    action_dispatch::dispatch_action(svc, action).await;
 }

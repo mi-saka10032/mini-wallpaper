@@ -77,6 +77,7 @@ fn attach_media(
     crossfade: bool,
     now: Instant,
     ack: Option<Ack>,
+    on_runtime_error: &RuntimeErrorHandler,
 ) {
     let mut attached = false;
     for monitor_id in monitor_ids {
@@ -92,7 +93,7 @@ fn attach_media(
     } else {
         let message = format!("组换图时所有原生表面都不存在: {:?}", monitor_ids);
         log::warn!("[Renderer] {}", message);
-        send_ack(ack, Err(message));
+        deliver_error_ack(ack, message, on_runtime_error);
     }
 }
 
@@ -387,6 +388,7 @@ fn run(
                                 crossfade,
                                 Instant::now(),
                                 ack,
+                                &on_runtime_error,
                             );
                             continue;
                         }
@@ -432,6 +434,7 @@ fn run(
                         fit_mode,
                         crossfade,
                         ack,
+                        &on_runtime_error,
                     );
                 }
                 RendererCommand::SetGroupGeometry { viewports } => {
@@ -494,7 +497,7 @@ fn run(
 
         // 回收已完成解码并挂屏。队列内部处理过期丢弃与失败回执，
         // 这里只消费仍有效的 Ready，保持模块不碰 surfaces。
-        for ready in image_decodes.poll() {
+        for ready in image_decodes.poll(&on_runtime_error) {
             attach_media(
                 &mut surfaces,
                 &ready.monitor_ids,
@@ -503,6 +506,7 @@ fn run(
                 ready.crossfade,
                 ready.now,
                 ready.primary_ack,
+                &on_runtime_error,
             );
             send_acks(ready.other_acks, Ok(()));
         }
@@ -525,6 +529,7 @@ fn run(
                             req.crossfade,
                             Instant::now(),
                             req.ack,
+                            &on_runtime_error,
                         );
                     }
                     VideoOpenPoll::Failed(err) => {

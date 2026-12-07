@@ -375,7 +375,7 @@ fn run(receiver: Receiver<RendererCommand>, on_device_lost: DeviceLostHandler) {
                             continue;
                         }
                     };
-                    if let Err(err) = image_decodes.request(
+                    image_decodes.request(
                         &device,
                         path,
                         target_width,
@@ -384,10 +384,7 @@ fn run(receiver: Receiver<RendererCommand>, on_device_lost: DeviceLostHandler) {
                         fit_mode,
                         crossfade,
                         ack,
-                    ) {
-                        let message = format!("图片解码 worker 启动失败: {:#}", err);
-                        log::error!("[Renderer] {}", message);
-                    }
+                    );
                 }
                 RendererCommand::SetGroupGeometry { viewports } => {
                     for (monitor_id, viewport) in viewports {

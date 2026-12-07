@@ -12,13 +12,13 @@
 //! 保持「解码调度」与「渲染状态」解耦。
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use anyhow::Result;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 use super::super::frames::SharedFrames;
@@ -26,6 +26,8 @@ use super::decode;
 use crate::platform::wallpaper_renderer::FitMode;
 use crate::platform::windows::desktop_renderer::{send_acks, Ack};
 
+/// 图片解码并发上限：防止快速切换不同大图时无限 spawn 线程造成瞬时内存/显存暴涨。
+const MAX_CONCURRENT_DECODES: usize = 2;
 /// 标识"同一张图 + 同一解码目标尺寸"，仅用于合并**在途**的重复解码请求。
 ///
 /// 不做缓存：图片重复解码代价可接受，而缓存要维护 LRU / 显存预算 / 失效策略。
@@ -46,6 +48,20 @@ struct PendingDecode {
     /// 同 key 的重复命令会合并到同一次解码，所有等待方都要收到回执。
     acks: Vec<Ack>,
     handle: JoinHandle<()>,
+}
+
+/// 等待并发槽位的最新一次解码请求（最新覆盖旧请求，被覆盖的旧请求立即回 Ok）。
+struct QueuedDecode {
+    generation: u64,
+    key: DecodeKey,
+    device: ID3D11Device,
+    path: PathBuf,
+    target_width: u32,
+    target_height: u32,
+    monitor_ids: Vec<String>,
+    fit_mode: FitMode,
+    crossfade: bool,
+    acks: Vec<Ack>,
 }
 
 /// worker → 渲染线程的解码结果。`generation` 用于连点时丢弃过期结果。
@@ -75,6 +91,8 @@ pub(crate) struct ImageDecodeQueue {
     pending: HashMap<u64, PendingDecode>,
     /// key → 在途 generation：同 key 的重复命令合并到同一次解码。
     inflight: HashMap<DecodeKey, u64>,
+    /// 达到并发上限时仅保留最新一次待解码请求，槽位空出后自动调度。
+    queued: Option<QueuedDecode>,
     next_generation: u64,
 }
 
@@ -86,18 +104,21 @@ impl ImageDecodeQueue {
             decode_rx,
             pending: HashMap::new(),
             inflight: HashMap::new(),
+            queued: None,
             next_generation: 0,
         }
     }
 
-    /// 让所有在途解码结果过期：清屏 / 销毁显示器 / 切视频 / DeviceLost 时调用。
+    /// 让所有在途与排队解码结果过期：清屏 / 销毁显示器 / 切视频 / DeviceLost 时调用。
     pub fn invalidate(&mut self) {
         self.next_generation += 1;
+        if let Some(queued) = self.queued.take() {
+            send_acks(queued.acks, Ok(()));
+        }
     }
 
-    /// 请求一次解码。返回 `Ok(())` 表示已 spawn 或已合并到在途解码；
-    /// `Err` 仅表示 worker 线程创建失败，调用方应把 ack 回给等待方。
-    /// 设备是否可用由 renderer 的 `ensure_shared` 负责，不进本模块。
+    /// 请求一次解码；若达到并发上限则进入单槽最新覆盖队列，等待槽位空出后调度。
+    /// worker 线程创建失败时会直接把 `Err` 回给等待方，保证调用方永不挂起。
     pub fn request(
         &mut self,
         device: &ID3D11Device,
@@ -108,14 +129,14 @@ impl ImageDecodeQueue {
         fit_mode: FitMode,
         crossfade: bool,
         ack: Option<Ack>,
-    ) -> Result<()> {
+    ) {
         let key = DecodeKey {
             path: path.clone(),
             target: (target_width, target_height),
         };
 
         // 只认「当前 generation」：若中间已有别的换图命令递增过 generation，
-        // 那条在途解码的结果注定会被判过期丢弃，合并它没有意义。
+        // 那条在途/排队解码的结果注定会被判过期丢弃，合并它没有意义。
         if let Some(inflight_gen) = self
             .inflight
             .get(&key)
@@ -123,15 +144,24 @@ impl ImageDecodeQueue {
             .filter(|gen| *gen == self.next_generation)
         {
             if let Some(pending) = self.pending.get_mut(&inflight_gen) {
-                for monitor_id in monitor_ids {
-                    if !pending.monitor_ids.contains(&monitor_id) {
-                        pending.monitor_ids.push(monitor_id);
-                    }
-                }
-                if let Some(ack) = ack {
-                    pending.acks.push(ack);
-                }
-                return Ok(());
+                merge_request(
+                    &mut pending.monitor_ids,
+                    &mut pending.acks,
+                    monitor_ids,
+                    ack,
+                );
+                return;
+            }
+        }
+        if let Some(queued) = self.queued.as_mut() {
+            if queued.generation == self.next_generation && queued.key == key {
+                merge_request(
+                    &mut queued.monitor_ids,
+                    &mut queued.acks,
+                    monitor_ids,
+                    ack,
+                );
+                return;
             }
         }
 
@@ -141,30 +171,103 @@ impl ImageDecodeQueue {
         self.next_generation += 1;
         let generation = self.next_generation;
 
-        let worker_device = device.clone();
+        if let Some(old_queued) = self.queued.take() {
+            send_acks(old_queued.acks, Ok(()));
+        }
+
+        let item = QueuedDecode {
+            generation,
+            key,
+            device: device.clone(),
+            path,
+            target_width,
+            target_height,
+            monitor_ids,
+            fit_mode,
+            crossfade,
+            acks: ack.into_iter().collect(),
+        };
+
+        if self.pending.len() >= MAX_CONCURRENT_DECODES {
+            self.queued = Some(item);
+            return;
+        }
+
+        self.spawn_worker(item);
+    }
+
+    fn spawn_worker(&mut self, item: QueuedDecode) {
+        let QueuedDecode {
+            generation,
+            key,
+            device: worker_device,
+            path,
+            target_width,
+            target_height,
+            monitor_ids,
+            fit_mode,
+            crossfade,
+            acks,
+        } = item;
+
         let worker_target = Some((target_width, target_height));
         let tx = self.decode_tx.clone();
-        let handle = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("wallpaper-image-decode".to_string())
             .spawn(move || {
-                let result = decode::decode_and_upload(&worker_device, &path, worker_target)
-                    .map_err(|err| format!("{:#}", err));
+                // catch_unwind 兜底畸形图片触发解码库 panic：无论成功/失败/panic
+                // 都必须发回 DecodeResult，避免 pending 条目与 oneshot ack 永久挂死。
+                let result = match catch_unwind(AssertUnwindSafe(|| {
+                    decode::decode_and_upload(&worker_device, &path, worker_target)
+                })) {
+                    Ok(res) => res.map_err(|err| format!("{:#}", err)),
+                    Err(payload) => {
+                        let reason = payload
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("unknown panic");
+                        Err(format!("图片解码 worker panic: {}", reason))
+                    }
+                };
                 let _ = tx.send(DecodeResult { generation, result });
-            })?;
+            });
 
-        self.inflight.insert(key.clone(), generation);
-        self.pending.insert(
-            generation,
-            PendingDecode {
-                key,
-                monitor_ids,
-                fit_mode,
-                crossfade,
-                acks: ack.into_iter().collect(),
-                handle,
-            },
-        );
-        Ok(())
+        match spawned {
+            Ok(handle) => {
+                self.inflight.insert(key.clone(), generation);
+                self.pending.insert(
+                    generation,
+                    PendingDecode {
+                        key,
+                        monitor_ids,
+                        fit_mode,
+                        crossfade,
+                        acks,
+                        handle,
+                    },
+                );
+            }
+            Err(err) => {
+                let message = format!("图片解码 worker 启动失败: {:#}", err);
+                log::error!("[ImageWorker] {}", message);
+                send_acks(acks, Err(message));
+            }
+        }
+    }
+
+    fn drain_queued(&mut self) {
+        if self.pending.len() >= MAX_CONCURRENT_DECODES {
+            return;
+        }
+        let Some(queued) = self.queued.take() else {
+            return;
+        };
+        if queued.generation != self.next_generation {
+            send_acks(queued.acks, Ok(()));
+            return;
+        }
+        self.spawn_worker(queued);
     }
 
     /// 回收已完成解码；返回所有仍有效、可挂屏的结果。
@@ -221,11 +324,18 @@ impl ImageDecodeQueue {
                 }
             }
         }
+        self.drain_queued();
         ready
     }
 
     /// 渲染线程退出时收尾：join 所有在途 worker，回 Err 避免协调器永久挂住。
     pub fn shutdown(&mut self) {
+        if let Some(queued) = self.queued.take() {
+            send_acks(
+                queued.acks,
+                Err("渲染线程退出，图片解码未完成".to_string()),
+            );
+        }
         let pending = std::mem::take(&mut self.pending);
         for (_, pending) in pending {
             let _ = pending.handle.join();
@@ -242,5 +352,21 @@ impl ImageDecodeQueue {
 impl Drop for ImageDecodeQueue {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+fn merge_request(
+    target_monitors: &mut Vec<String>,
+    target_acks: &mut Vec<Ack>,
+    monitor_ids: Vec<String>,
+    ack: Option<Ack>,
+) {
+    for monitor_id in monitor_ids {
+        if !target_monitors.contains(&monitor_id) {
+            target_monitors.push(monitor_id);
+        }
+    }
+    if let Some(ack) = ack {
+        target_acks.push(ack);
     }
 }

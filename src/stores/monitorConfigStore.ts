@@ -29,15 +29,21 @@ interface MonitorConfigState {
 let _eventUnlisten: (() => void) | null = null;
 let _configRefreshUnlisten: (() => void) | null = null;
 let _initialized = false;
+let _initPromise: Promise<void> | null = null;
+
+function cleanupListeners() {
+  _eventUnlisten?.();
+  _eventUnlisten = null;
+  _configRefreshUnlisten?.();
+  _configRefreshUnlisten = null;
+}
 
 // HMR 安全：开发环境下模块热替换时清理事件监听器
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    _eventUnlisten?.();
-    _eventUnlisten = null;
-    _configRefreshUnlisten?.();
-    _configRefreshUnlisten = null;
+    cleanupListeners();
     _initialized = false;
+    _initPromise = null;
   });
 }
 
@@ -47,49 +53,64 @@ export const useMonitorConfigStore = create<MonitorConfigState>((set) => ({
 
   init: async () => {
     if (_initialized) return;
-    _initialized = true;
+    if (_initPromise) return _initPromise;
 
-    set({ loading: true });
-    try {
-      // 架构重整 Phase 3：显示器检测与壁纸窗口创建已由 Rust 侧
-      // UnifiedWallpaperManager 在 setup 阶段完成，前端只读取配置用于展示。
-      const configs = await getMonitorConfigs();
-      set({ configs });
-
-      // 启动所有满足条件的轮播定时器
+    _initPromise = (async () => {
+      set({ loading: true });
       try {
-        await invoke(COMMANDS.START_TIMERS);
+        // 架构重整 Phase 3：显示器检测与壁纸窗口创建已由 Rust 侧
+        // UnifiedWallpaperManager 在 setup 阶段完成，前端只读取配置用于展示。
+        const configs = await getMonitorConfigs();
+        set({ configs });
+
+        // 启动所有满足条件的轮播定时器
+        try {
+          await invoke(COMMANDS.START_TIMERS);
+        } catch (e) {
+          console.error("[monitorConfigStore.init] start_timers failed:", e);
+        }
+
+        // 监听 thumbnail-changed 事件（主窗口缩略图更新）
+        if (!_eventUnlisten) {
+          _eventUnlisten = await listen(
+            EVENTS.THUMBNAIL_CHANGED,
+            ({ monitor_id, wallpaper_id }) => {
+              set((state) => ({
+                configs: state.configs.map((c) =>
+                  c.monitor_id === monitor_id ? { ...c, wallpaper_id } : c,
+                ),
+              }));
+              // 旁路写入（快捷键/轮播/托盘）可能切到基础缓存未覆盖的壁纸：
+              // 兜底按 id 补拉，避免 Monitor 缩略图一直显示占位。
+              const wpStore = useWallpaperStore.getState();
+              if (!wpStore.wallpapers.some((w) => w.id === wallpaper_id)) {
+                void wpStore.refreshByIds([wallpaper_id]).catch(() => {});
+              }
+            },
+          );
+        }
+
+        // 监听 monitor-config-refreshed 事件（后端删除操作导致 config 变更，重新拉取）
+        if (!_configRefreshUnlisten) {
+          _configRefreshUnlisten = await listen(EVENTS.MONITOR_CONFIG_REFRESHED, async () => {
+            const configs = await getMonitorConfigs();
+            set({ configs });
+          });
+        }
+
+        _initialized = true;
       } catch (e) {
-        console.error("[monitorConfigStore.init] start_timers failed:", e);
+        // 首次拉取或监听注册失败时复位状态并清理半截监听，允许后续重试。
+        cleanupListeners();
+        _initialized = false;
+        throw e;
+      } finally {
+        _initPromise = null;
+        set({ loading: false });
       }
+    })();
 
-      // 监听 thumbnail-changed 事件（主窗口缩略图更新）
-      if (!_eventUnlisten) {
-        _eventUnlisten = await listen(EVENTS.THUMBNAIL_CHANGED, ({ monitor_id, wallpaper_id }) => {
-          set((state) => ({
-            configs: state.configs.map((c) =>
-              c.monitor_id === monitor_id ? { ...c, wallpaper_id } : c,
-            ),
-          }));
-          // 旁路写入（快捷键/轮播/托盘）可能切到基础缓存未覆盖的壁纸：
-          // 兜底按 id 补拉，避免 Monitor 缩略图一直显示占位。
-          const wpStore = useWallpaperStore.getState();
-          if (!wpStore.wallpapers.some((w) => w.id === wallpaper_id)) {
-            void wpStore.refreshByIds([wallpaper_id]).catch(() => {});
-          }
-        });
-      }
-
-      // 监听 monitor-config-refreshed 事件（后端删除操作导致 config 变更，重新拉取）
-      if (!_configRefreshUnlisten) {
-        _configRefreshUnlisten = await listen(EVENTS.MONITOR_CONFIG_REFRESHED, async () => {
-          const configs = await getMonitorConfigs();
-          set({ configs });
-        });
-      }
-    } finally {
-      set({ loading: false });
-    }
+    return _initPromise;
   },
 
   fetchConfigs: async () => {

@@ -256,9 +256,15 @@ impl VideoWorkerHost {
             state,
             ack: ack_tx,
         })?;
-        let info = ack_rx
-            .recv_timeout(Duration::from_secs(10))
-            .context("等待 DXVA session 打开超时")??;
+        let info = match ack_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(result) => result?,
+            Err(err) => {
+                // OpenSession 已入队；超时后 worker 仍可能继续创建并插入该 session，
+                // 补发 CloseSession（FIFO 必排在 OpenSession 之后）防止永久泄漏。
+                let _ = self.send(WorkerCommand::CloseSession { id });
+                return Err(err).context("等待 DXVA session 打开超时");
+            }
+        };
         Ok((id, info))
     }
 }
